@@ -1,4 +1,4 @@
-interface Env {}
+type PagesContext = { request: Request };
 
 type Check = {
   id: string;
@@ -101,7 +101,7 @@ function check(status: Check["status"], id: string, label: string, detail: strin
   return { id, label, status, detail };
 }
 
-export const onRequestPost: PagesFunction<Env> = async ({ request }) => {
+export const onRequestPost = async ({ request }: PagesContext) => {
   try {
     const body = await request.json() as { url?: string };
     if (typeof body.url !== "string" || body.url.length > 2048) {
@@ -208,7 +208,7 @@ export const onRequestPost: PagesFunction<Env> = async ({ request }) => {
   }
 };
 
-export const onRequestOptions: PagesFunction = async () => new Response(null, {
+export const onRequestOptions = async () => new Response(null, {
   status: 204,
   headers: { "Allow": "POST, OPTIONS" }
 });
