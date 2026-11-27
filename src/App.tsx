@@ -36,7 +36,7 @@ export default function App() {
   const isOverview = active === 'Overview'
   async function connect() {
     const normalized = url.trim()
-    if (!/^https?:\\/\\/.+\\..+/.test(normalized)) {
+    if (!/^https?:\/\/.+\..+/.test(normalized)) {
       setNotice('Please enter a valid website URL, including https://')
       return
     }
