@@ -76,3 +76,12 @@
 .diagnosis-footnote{font-size:9px;color:#929bb1;line-height:1.55;margin:13px 0 0}
 .diagnosis-empty{display:flex;align-items:center;gap:8px;padding:18px 5px;color:#299b70;font-size:11px}
 @media(max-width:760px){.crawl-head-actions{align-items:flex-end;flex-direction:column;gap:8px}.analyze-button{font-size:9px;padding:9px}.diagnosis-panel{padding:12px}.diagnosis-heading{flex-direction:column}.diagnosis-grid{grid-template-columns:1fr;gap:10px}}
+
+
+/* Site Audit form: dark readable text on the light panel */
+.panel .connect-form input{color:#18213b;caret-color:#5267ff; background:transparent;}
+.panel .connect-form input::placeholder{color:#929bb1;opacity:1;}
+.panel .connect-form input:focus{outline:2px solid #8ba8ff;outline-offset:2px;border-radius:4px;}
+.panel .connect-form>svg{color:#6674d9;flex-shrink:0;}
+.diagnosis-item details a{color:#5267d9;text-decoration:underline;overflow-wrap:anywhere;}
+.diagnosis-item details a:hover{color:#8056e9;}
