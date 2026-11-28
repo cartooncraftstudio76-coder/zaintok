@@ -125,3 +125,32 @@
 .diagnosis-dependency{margin-top:10px;padding:9px 11px;border-left:2px solid #8272e8;background:#f8f7ff;border-radius:0 6px 6px 0}
 .diagnosis-dependency p{font-size:9px;line-height:1.5;color:#596681;margin:0}
 @media(max-width:760px){.diagnosis-intelligence{grid-template-columns:1fr 1fr}.diagnosis-intelligence>div:last-child{grid-column:1/-1}}
+
+
+/* Root Cause Intelligence 2.0 */
+.cluster-intelligence{background:linear-gradient(145deg,#f2f5ff,#faf8ff);border:1px solid #e3e8ff;border-radius:10px;padding:14px;margin-bottom:14px}
+.cluster-intelligence-head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px}
+.cluster-intelligence-head h3{font:700 14px Manrope,sans-serif;color:#202b48;margin:7px 0 4px}
+.cluster-intelligence-head p{font-size:9px;line-height:1.55;color:#7f8aa5;margin:0;max-width:680px}
+.cluster-stats{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-top:12px}
+.cluster-stats>div{background:#fff;border:1px solid #e9ecfa;border-radius:8px;padding:9px 11px}
+.cluster-stats b,.cluster-stats span{display:block}
+.cluster-stats b{font:800 18px Manrope;color:#4d59c7}
+.cluster-stats span{font-size:8px;color:#8791a8;margin-top:2px}
+.cluster-section{margin-top:14px}
+.cluster-section h4{font:700 11px Manrope;color:#34415f;margin:0 0 8px}
+.cluster-card{background:#fff;border:1px solid #e7eafa;border-radius:8px;padding:11px;margin-top:8px}
+.cluster-card-head{display:flex;align-items:center;gap:7px;flex-wrap:wrap}
+.cluster-card-head>b{font-size:10px;color:#303b59;flex:1}
+.cluster-confirmed,.cluster-pattern{font-size:8px;font-weight:700;padding:4px 6px;border-radius:5px;background:#e8f7f0;color:#23845e}
+.cluster-pattern{background:#fff5e6;color:#a36b18}
+.cluster-cause{font-size:9px;line-height:1.5;color:#596681;margin:8px 0}
+.cluster-sample{font-size:9px;line-height:1.5;color:#65708a;background:#f7f8fc;border:1px solid #edf0f6;border-radius:6px;padding:8px;overflow-wrap:anywhere}
+.cluster-action{font-size:9px;line-height:1.5;color:#596681;margin:8px 0}
+.cluster-action b{color:#4d59c7}
+.cluster-card details summary{font-size:9px;color:#6264c9;cursor:pointer;margin-top:7px}
+.cluster-card details ul{padding-left:17px;max-height:130px;overflow:auto}
+.cluster-card details li{font-size:9px;margin:5px 0;overflow-wrap:anywhere}
+.cluster-card details a{color:#5267c9}
+.cluster-footnote{font-size:8px;line-height:1.5;color:#929bb1;margin:12px 0 0}
+@media(max-width:760px){.cluster-intelligence{padding:11px}.cluster-intelligence-head{flex-direction:column}.cluster-stats{gap:6px}.cluster-stats>div{padding:8px}.cluster-stats b{font-size:16px}.cluster-stats span{font-size:7px}.cluster-card-head{align-items:flex-start}.cluster-card-head>b{flex-basis:100%}}
