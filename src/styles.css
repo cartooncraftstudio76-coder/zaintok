@@ -85,3 +85,22 @@
 .panel .connect-form>svg{color:#6674d9;flex-shrink:0;}
 .diagnosis-item details a{color:#5267d9;text-decoration:underline;overflow-wrap:anywhere;}
 .diagnosis-item details a:hover{color:#8056e9;}
+
+
+/* Page-level issue investigation */
+.affected-page-row{display:flex;align-items:center;gap:10px;justify-content:space-between;flex-wrap:wrap}
+.affected-page-row a{min-width:0;flex:1}
+.affected-page-row button,.finding-detail-head>button{border:1px solid #dfe4fb;background:#f2f4ff;color:#5964c9;border-radius:6px;padding:6px 9px;font:600 9px 'DM Sans';cursor:pointer;white-space:nowrap}
+.affected-page-row button:hover,.finding-detail-head>button:hover{background:#e8ebff}
+.finding-detail-wrap{margin-top:13px}
+.finding-detail{background:#fff;border:1px solid #dfe4fb;border-left:3px solid #7066df;border-radius:9px;padding:14px}
+.finding-detail-head{display:flex;justify-content:space-between;align-items:flex-start;gap:12px}
+.finding-detail-head h4{font:700 14px Manrope,sans-serif;color:#263452;margin:6px 0 3px}
+.finding-detail-head p{font-size:9px;color:#8993a9;overflow-wrap:anywhere;margin:0}
+.finding-detail-grid{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:14px}
+.finding-detail-grid>div{background:#f8f9fd;border-radius:7px;padding:10px}
+.finding-detail-grid small{display:block;font-size:8px;letter-spacing:.7px;font-weight:700;color:#929bb1;margin-bottom:6px}
+.finding-detail-grid b{font-size:9px;color:#5964c9}
+.finding-detail-grid p{font-size:10px;line-height:1.55;color:#596681;margin:0}
+.finding-detail-note{font-size:9px;line-height:1.5;color:#929bb1;margin:12px 0 0}
+@media(max-width:760px){.finding-detail-grid{grid-template-columns:1fr}.affected-page-row{align-items:flex-start}.affected-page-row a{flex-basis:100%}}
