@@ -115,7 +115,7 @@ export const onRequestPost = async ({request}: PagesContext) => {
       try {
         const {response, finalUrl} = await getPage(pageUrl, origin);
         const type = response.headers.get("content-type") || "";
-        const item: any = {url:currentString, finalUrl:finalUrl.toString(), status:response.status, title:"", description:"", h1Count:0, internalLinks:0, checks:[]};
+        const item: any = {url:currentString, finalUrl:finalUrl.toString(), status:response.status, title:"", description:"", h1Count:0, h2Count:0, internalLinks:0, checks:[], linkUrls:[]};
         if (!response.ok) {
           item.checks.push({id:"http",status:"error",label:"HTTP status",detail:`Server returned HTTP ${response.status}.`});
           brokenLinks.push({url:currentString,status:response.status});
@@ -138,7 +138,12 @@ export const onRequestPost = async ({request}: PagesContext) => {
         item.internalLinks = links.length;
         item.checks.push({id:"title",status:!title?"error":title.length<10||title.length>60?"warning":"pass",label:"Title",detail:!title?"Missing page title.":`Title found (${title.length} characters).`});
         item.checks.push({id:"description",status:!description?"error":description.length<70||description.length>160?"warning":"pass",label:"Meta description",detail:!description?"Missing meta description.":`Description found (${description.length} characters).`});
+        item.checks.push({id:"title-length",status:!title?"error":title.length<30||title.length>60?"warning":"pass",label:"SEO title length",detail:`Title contains ${title.length} characters (recommended: about 30–60).`});
+        item.checks.push({id:"description-length",status:!description?"error":description.length<70||description.length>160?"warning":"pass",label:"Meta description length",detail:`Description contains ${description.length} characters (recommended: about 70–160).`});
         item.checks.push({id:"h1",status:h1s.length===0?"error":h1s.length>1?"warning":"pass",label:"H1 heading",detail:h1s.length===0?"No H1 heading found.":`${h1s.length} H1 heading(s) found.`});
+        item.checks.push({id:"h2",status:h2s.length===0?"warning":"pass",label:"H2 headings",detail:`${h2s.length} H2 heading(s) found.`});
+        item.checks.push({id:"canonical",status:!canonicalHref?"warning":"pass",label:"Canonical URL",detail:canonicalHref?`Canonical URL: ${item.canonical}`:"No canonical link tag found."});
+        item.checks.push({id:"image-alt",status:missingAlt>0?"warning":"pass",label:"Image ALT attributes",detail:`${missingAlt} of ${images.length} images are missing descriptive ALT text.`});
         item.checks.push({id:"https",status:finalUrl.protocol==="https:"?"pass":"warning",label:"HTTPS",detail:finalUrl.protocol==="https:"?"Page uses HTTPS.":"Page uses HTTP."});
         pages.push(item);
         for (const link of links) {
@@ -148,6 +153,20 @@ export const onRequestPost = async ({request}: PagesContext) => {
         pages.push({url:currentString,finalUrl:currentString,status:0,title:"",description:"",h1Count:0,internalLinks:0,checks:[{id:"fetch",status:"error",label:"Page fetch",detail:e instanceof Error?e.message:"Could not fetch this page."}]});
         brokenLinks.push({url:currentString,status:0});
       }
+    }
+    const titleGroups = new Map<string, any[]>();
+    const descriptionGroups = new Map<string, any[]>();
+    for (const page of pages) {
+      if (page.title) titleGroups.set(page.title.trim().toLowerCase(), [...(titleGroups.get(page.title.trim().toLowerCase())||[]), page]);
+      if (page.description) descriptionGroups.set(page.description.trim().toLowerCase(), [...(descriptionGroups.get(page.description.trim().toLowerCase())||[]), page]);
+    }
+    for (const group of titleGroups.values()) if (group.length > 1) for (const page of group) page.checks.push({id:"duplicate-title",status:"warning",label:"Duplicate SEO title",detail:`This title is shared by ${group.length} crawled pages.`});
+    for (const group of descriptionGroups.values()) if (group.length > 1) for (const page of group) page.checks.push({id:"duplicate-description",status:"warning",label:"Duplicate meta description",detail:`This description is shared by ${group.length} crawled pages.`});
+    const statusByUrl = new Map(pages.map(page=>[page.url,page.status]));
+    for (const page of pages) {
+      const broken = (page.linkUrls||[]).filter((link:string)=>statusByUrl.has(link) && (statusByUrl.get(link) as number) >= 400);
+      if (broken.length) page.checks.push({id:"broken-internal",status:"error",label:"Broken internal links",detail:`${broken.length} linked internal page(s) returned an HTTP error.`});
+      delete page.linkUrls;
     }
     const allChecks = pages.flatMap(p=>p.checks || []);
     const summary = {
