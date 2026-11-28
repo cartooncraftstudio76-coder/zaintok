@@ -1,0 +1,166 @@
+type PagesContext = { request: Request };
+
+const MAX_PAGES = 50;
+const MAX_HTML_BYTES = 1_000_000;
+const TIMEOUT_MS = 10_000;
+
+function blockedHost(hostname: string): boolean {
+  const host = hostname.toLowerCase().replace(/^\[|\]$/g, "");
+  if (host === "localhost" || host.endsWith(".localhost") || host.endsWith(".local") || host.endsWith(".internal")) return true;
+  if (host.includes(":")) return true;
+  const p = host.split(".");
+  if (p.length === 4 && p.every(x => /^\d+$/.test(x))) {
+    const n = p.map(Number);
+    if (n.some(x => x > 255)) return true;
+    const [a,b] = n;
+    return a === 0 || a === 10 || a === 127 || a >= 224 || (a === 169 && b === 254) ||
+      (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 100 && b >= 64 && b <= 127);
+  }
+  return !host.includes(".") || host.endsWith(".");
+}
+function validateUrl(value: string): URL {
+  const u = new URL(value);
+  if (!["http:", "https:"].includes(u.protocol) || u.username || u.password || blockedHost(u.hostname)) {
+    throw new Error("Only public HTTP/HTTPS website URLs are allowed.");
+  }
+  return u;
+}
+async function getPage(start: URL, origin: string) {
+  let current = new URL(start);
+  for (let hop = 0; hop <= 3; hop++) {
+    validateUrl(current.toString());
+    if (current.origin !== origin) throw new Error("Redirect left the website origin.");
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
+    let response: Response;
+    try {
+      response = await fetch(current.toString(), {
+        redirect: "manual", signal: controller.signal,
+        headers: { "User-Agent": "ZaintokCrawler/0.1", "Accept": "text/html,application/xhtml+xml,*/*;q=0.4" }
+      });
+    } finally { clearTimeout(timer); }
+    if ([301,302,303,307,308].includes(response.status)) {
+      const loc = response.headers.get("location");
+      if (!loc || hop === 3) return { response, finalUrl: current };
+      current = validateUrl(new URL(loc, current).toString());
+      continue;
+    }
+    return { response, finalUrl: current };
+  }
+  throw new Error("Too many redirects.");
+}
+function decode(s: string) {
+  return s.replace(/&amp;/gi,"&").replace(/&quot;/gi,'"').replace(/&#39;|&apos;/gi,"'").replace(/&lt;/gi,"<").replace(/&gt;/gi,">");
+}
+function textOf(s: string) { return decode(s.replace(/<[^>]*>/g," ").replace(/\s+/g," ").trim()); }
+function meta(html: string, key: string) {
+  for (const tag of html.match(/<meta\b[^>]*>/gi) || []) {
+    const name = tag.match(/\bname\s*=\s*["']?([^\s"'/>]+)/i)?.[1];
+    if (name?.toLowerCase() === key.toLowerCase()) return decode(tag.match(/\bcontent\s*=\s*["']([^"']*)["']/i)?.[1] || "");
+  }
+  return "";
+}
+function extractLinks(html: string, base: URL, origin: string): string[] {
+  const found = new Set<string>();
+  for (const m of html.matchAll(/<a\b[^>]*href\s*=\s*["']([^"'\s]+)["']/gi)) {
+    try {
+      const u = new URL(decode(m[1]), base);
+      if (u.origin !== origin || !["http:","https:"].includes(u.protocol)) continue;
+      if (/\.(?:jpg|jpeg|png|gif|webp|svg|pdf|zip|mp4|mp3|css|js|xml|json|ico|woff2?)(?:$|\?)/i.test(u.pathname)) continue;
+      u.hash = "";
+      u.search = "";
+      if (u.pathname.length > 1) u.pathname = u.pathname.replace(/\/$/,"");
+      found.add(u.toString());
+    } catch {}
+  }
+  return [...found];
+}
+async function readHtml(response: Response) {
+  const reader = response.body?.getReader();
+  if (!reader) return "";
+  const decoder = new TextDecoder();
+  let result = "", bytes = 0;
+  while (true) {
+    const {done,value} = await reader.read();
+    if (done) break;
+    bytes += value.byteLength;
+    if (bytes > MAX_HTML_BYTES) { await reader.cancel(); break; }
+    result += decoder.decode(value,{stream:true});
+  }
+  return result + decoder.decode();
+}
+export const onRequestPost = async ({request}: PagesContext) => {
+  try {
+    const body = await request.json() as {url?: string; maxPages?: number};
+    if (typeof body.url !== "string" || body.url.length > 2048) return Response.json({error:"Enter a valid website URL."},{status:400});
+    const start = validateUrl(body.url.trim());
+    const origin = start.origin;
+    const limit = Math.min(MAX_PAGES, Math.max(1, Math.floor(Number(body.maxPages) || MAX_PAGES)));
+    start.hash = ""; start.search = "";
+    const queue = [start.toString()];
+    const queued = new Set(queue);
+    const visited = new Set<string>();
+    const pages: any[] = [];
+    const brokenLinks: any[] = [];
+    let discovered = 0;
+
+    while (queue.length && pages.length < limit) {
+      const currentString = queue.shift()!;
+      if (visited.has(currentString)) continue;
+      visited.add(currentString);
+      let pageUrl: URL;
+      try { pageUrl = validateUrl(currentString); } catch { continue; }
+      if (pageUrl.origin !== origin) continue;
+
+      try {
+        const {response, finalUrl} = await getPage(pageUrl, origin);
+        const type = response.headers.get("content-type") || "";
+        const item: any = {url:currentString, finalUrl:finalUrl.toString(), status:response.status, title:"", description:"", h1Count:0, internalLinks:0, checks:[]};
+        if (!response.ok) {
+          item.checks.push({id:"http",status:"error",label:"HTTP status",detail:`Server returned HTTP ${response.status}.`});
+          brokenLinks.push({url:currentString,status:response.status});
+          pages.push(item);
+          continue;
+        }
+        if (!/text\/html|application\/xhtml\+xml/i.test(type)) {
+          item.checks.push({id:"content",status:"warning",label:"HTML page",detail:"URL did not return HTML content."});
+          pages.push(item);
+          continue;
+        }
+        const html = await readHtml(response);
+        const title = textOf((html.match(/<title\b[^>]*>([\s\S]*?)<\/title>/i)||[])[1] || "");
+        const description = meta(html,"description");
+        const h1s = [...html.matchAll(/<h1\b[^>]*>([\s\S]*?)<\/h1>/gi)].map(m=>textOf(m[1])).filter(Boolean);
+        const links = extractLinks(html, finalUrl, origin);
+        item.title = title;
+        item.description = description;
+        item.h1Count = h1s.length;
+        item.internalLinks = links.length;
+        item.checks.push({id:"title",status:!title?"error":title.length<10||title.length>60?"warning":"pass",label:"Title",detail:!title?"Missing page title.":`Title found (${title.length} characters).`});
+        item.checks.push({id:"description",status:!description?"error":description.length<70||description.length>160?"warning":"pass",label:"Meta description",detail:!description?"Missing meta description.":`Description found (${description.length} characters).`});
+        item.checks.push({id:"h1",status:h1s.length===0?"error":h1s.length>1?"warning":"pass",label:"H1 heading",detail:h1s.length===0?"No H1 heading found.":`${h1s.length} H1 heading(s) found.`});
+        item.checks.push({id:"https",status:finalUrl.protocol==="https:"?"pass":"warning",label:"HTTPS",detail:finalUrl.protocol==="https:"?"Page uses HTTPS.":"Page uses HTTP."});
+        pages.push(item);
+        for (const link of links) {
+          if (!queued.has(link) && !visited.has(link) && queued.size < 5000) { queued.add(link); queue.push(link); discovered++; }
+        }
+      } catch (e) {
+        pages.push({url:currentString,finalUrl:currentString,status:0,title:"",description:"",h1Count:0,internalLinks:0,checks:[{id:"fetch",status:"error",label:"Page fetch",detail:e instanceof Error?e.message:"Could not fetch this page."}]});
+        brokenLinks.push({url:currentString,status:0});
+      }
+    }
+    const allChecks = pages.flatMap(p=>p.checks || []);
+    const summary = {
+      pagesCrawled:pages.length,
+      pagesDiscovered:discovered + 1,
+      passed:allChecks.filter(c=>c.status==="pass").length,
+      warnings:allChecks.filter(c=>c.status==="warning").length,
+      errors:allChecks.filter(c=>c.status==="error").length,
+      brokenPages:brokenLinks.length,
+      totalChecks:allChecks.length
+    };
+    return Response.json({url:origin,scannedAt:new Date().toISOString(),limit,summary,pages,brokenLinks,hasMore:queue.length>0,note:"Crawls same-origin HTML links only. Maximum 50 pages per run. This is a technical audit, not a ranking prediction."},{headers:{"Cache-Control":"no-store"}});
+  } catch(e) {
+    return Response.json({error:e instanceof Error?e.message:"Crawler failed."},{status:400});
+  }
+};
