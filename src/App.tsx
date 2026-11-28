@@ -98,7 +98,7 @@ function buildRootCauseClusters(result:any) {
   const pages = result?.pages || [];
   const duplicateGroups:any[] = [];
   const recurring = new Map<string, any>();
-  const normalize = (value:string) => (value || "").replace(/\\s+/g," ").trim().toLowerCase();
+  const normalize = (value:string) => (value || "").replace(/\s+/g," ").trim().toLowerCase();
   for (const field of [{id:"duplicate-title",label:"Duplicate page titles",key:"title"},{id:"duplicate-description",label:"Duplicate meta descriptions",key:"description"}]) {
     const values = new Map<string, any[]>();
     for (const page of pages) {
