@@ -58,13 +58,15 @@ function buildDiagnosis(result:any) {
   const rank:any = {High:0,Medium:1,Low:2};
   return [...grouped.values()].sort((a,b)=>rank[a.priority]-rank[b.priority] || b.pages.length-a.pages.length);
 }
-\nexport default function App() {
+
+export default function App() {
   const [active, setActive] = useState('Overview')
   const [url, setUrl] = useState('')
   const [notice, setNotice] = useState('')
   const [scanning, setScanning] = useState(false)
   const [scanResult, setScanResult] = useState<any>(null)
-  const [crawlResult, setCrawlResult] = useState<any>(null)\n  const [analysisOpen, setAnalysisOpen] = useState(false)
+  const [crawlResult, setCrawlResult] = useState<any>(null)
+  const [analysisOpen, setAnalysisOpen] = useState(false)
   const [menuOpen, setMenuOpen] = useState(false)
   const isOverview = active === 'Overview'
   async function crawlWebsite() {
