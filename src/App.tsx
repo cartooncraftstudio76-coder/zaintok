@@ -26,13 +26,45 @@ const steps = [
   ['03', 'Repair', 'Review proposed changes before approving them.'],
   ['04', 'Verify & monitor', 'Confirm fixes and watch for regressions.'],
 ]
-export default function App() {
+
+const diagnosisRules: Record<string, {priority:string; cause:string; action:string; note:string}> = {
+  title: {priority:'High',cause:'The page has no title, or its title length falls outside the audit guideline.',action:'Write a unique, descriptive title that accurately describes the page. Aim for roughly 30–60 characters.',note:'The length range is a guideline, not a Google ranking rule.'},
+  'title-length': {priority:'Medium',cause:'The title may be too short or too long for a typical search snippet.',action:'Review the title and make it concise, specific and unique. Avoid changing it only to hit an exact character count.',note:'Google may display a different title link.'},
+  description: {priority:'Medium',cause:'The page is missing a meta description or its description is outside the audit guideline.',action:'Add a useful, page-specific summary that explains what visitors will find.',note:'Google may generate a different snippet; meta descriptions are not a direct ranking factor.'},
+  'description-length': {priority:'Low',cause:'The description length is outside the tool’s suggested range.',action:'Make the summary clear and useful, then review how it appears in search previews.',note:'Do not add filler just to reach a character target.'},
+  h1: {priority:'High',cause:'The page has no H1, or multiple H1 headings were detected.',action:'Use one clear main page heading and structure supporting sections with H2/H3 headings.',note:'Multiple H1s are not automatically a Google penalty; review the page structure.'},
+  h2: {priority:'Low',cause:'No H2 section headings were detected.',action:'If the page is long or has distinct topics, add descriptive H2 headings to organize the content.',note:'A short page may not need H2 headings.'},
+  canonical: {priority:'Medium',cause:'The crawler did not find a canonical link tag.',action:'Check whether the page has duplicate or alternate URL versions. If needed, add a self-referencing canonical pointing to the preferred URL.',note:'Do not add canonicals blindly; verify URL variants and indexation intent first.'},
+  'image-alt': {priority:'Medium',cause:'One or more images have missing or empty ALT attributes.',action:'Add concise, meaningful ALT text to informative images. Use empty alt="" for purely decorative images.',note:'Do not stuff keywords into ALT text.'},
+  https: {priority:'High',cause:'The crawled page uses HTTP rather than HTTPS.',action:'Enable HTTPS with a valid certificate and redirect HTTP URLs to their HTTPS equivalents consistently.',note:'Check redirects and canonical URLs after migration.'},
+  'duplicate-title': {priority:'Medium',cause:'Two or more crawled pages share the same title.',action:'Give each important page a distinct title that reflects its own topic and purpose.',note:'The crawler compares only pages found in this crawl.'},
+  'duplicate-description': {priority:'Low',cause:'Two or more crawled pages share the same meta description.',action:'Write page-specific descriptions for pages where a search snippet is useful.',note:'Prioritize important indexable pages first.'},
+  'broken-internal': {priority:'High',cause:'A link points to an internal page that returned an HTTP error during this crawl.',action:'Open the source page and target URL. Correct the link, restore the destination, or use an appropriate redirect.',note:'Only links to pages actually crawled can be confirmed by this check.'},
+  http: {priority:'High',cause:'The requested page returned an HTTP error response.',action:'Check the URL, hosting response and intended redirect. Restore the page or update links to its correct destination.',note:'Confirm the response manually before making changes.'},
+  fetch: {priority:'High',cause:'The crawler could not fetch this page.',action:'Retry the URL in a browser and check server availability, firewall rules and redirects.',note:'A crawler fetch failure does not always mean visitors or search engines cannot access it.'},
+  content: {priority:'Low',cause:'The URL did not return HTML content.',action:'Confirm whether this URL should be an HTML page. If it is a file or media asset, it may not need an HTML-page audit.',note:'This is informational for non-HTML resources.'}
+};
+function buildDiagnosis(result:any) {
+  const grouped = new Map<string, any>();
+  for (const page of result?.pages || []) for (const check of page.checks || []) {
+    if (check.status === 'pass') continue;
+    const rule = diagnosisRules[check.id] || {priority:check.status === 'error' ? 'High' : 'Low',cause:check.detail || 'An audit check needs review.',action:'Review this finding on the affected page and confirm the correct fix.',note:'This is a rule-based suggestion, not an automatic repair.'};
+    const key = check.id || check.label;
+    if (!grouped.has(key)) grouped.set(key,{id:key,label:check.label,priority:rule.priority,cause:rule.cause,action:rule.action,note:rule.note,pages:[]});
+    const entry = grouped.get(key);
+    entry.pages.push(page.url);
+    if (check.status === 'error' && entry.priority !== 'High') entry.priority = 'High';
+  }
+  const rank:any = {High:0,Medium:1,Low:2};
+  return [...grouped.values()].sort((a,b)=>rank[a.priority]-rank[b.priority] || b.pages.length-a.pages.length);
+}
+\nexport default function App() {
   const [active, setActive] = useState('Overview')
   const [url, setUrl] = useState('')
   const [notice, setNotice] = useState('')
   const [scanning, setScanning] = useState(false)
   const [scanResult, setScanResult] = useState<any>(null)
-  const [crawlResult, setCrawlResult] = useState<any>(null)
+  const [crawlResult, setCrawlResult] = useState<any>(null)\n  const [analysisOpen, setAnalysisOpen] = useState(false)
   const [menuOpen, setMenuOpen] = useState(false)
   const isOverview = active === 'Overview'
   async function crawlWebsite() {
@@ -117,7 +149,7 @@ export default function App() {
         {crawlResult && <section className="scan-results crawl-results">
           <div className="scan-results-head">
             <div><div className="eyebrow"><Globe2 size={14}/> FULL WEBSITE CRAWL</div><h3>Website crawl report</h3><p>{crawlResult.url} · {new Date(crawlResult.scannedAt).toLocaleString()}</p></div>
-            <div className="scan-score"><strong>{crawlResult.summary?.pagesCrawled ?? 0}</strong><span>pages crawled</span></div>
+            <div className="crawl-head-actions"><div className="scan-score"><strong>{crawlResult.summary?.pagesCrawled ?? 0}</strong><span>pages crawled</span></div><button className="analyze-button" onClick={() => setAnalysisOpen(v => !v)}><Sparkles size={14}/>{analysisOpen ? 'Hide diagnosis' : 'Analyze root causes'}</button></div>
           </div>
           <div className="scan-summary">
             <div><b>{crawlResult.summary?.pagesCrawled ?? 0}</b><span>Pages crawled</span></div>
@@ -125,6 +157,7 @@ export default function App() {
             <div><b>{crawlResult.summary?.errors ?? 0}</b><span>Errors</span></div>
           </div>
           <p className="scan-disclaimer">{crawlResult.note} {crawlResult.hasMore ? 'The page limit was reached with more URLs remaining; run another crawl to continue.' : ''}</p>
+          {analysisOpen && <section className="diagnosis-panel"><div className="diagnosis-heading"><div><div className="eyebrow"><Sparkles size={14}/> RULE-BASED ROOT CAUSE ANALYSIS</div><h3>What is causing these warnings?</h3><p>Findings are grouped by issue type so repeated problems can be prioritized.</p></div><span className="diagnosis-count">{buildDiagnosis(crawlResult).length} issue types</span></div>{buildDiagnosis(crawlResult).length === 0 ? <div className="diagnosis-empty"><CheckCircle2 size={20}/>No warnings or errors were found in this crawl.</div> : <div className="diagnosis-list">{buildDiagnosis(crawlResult).map((item:any)=><article className="diagnosis-item" key={item.id}><div className="diagnosis-item-top"><b>{item.label}</b><span className={'priority priority-'+item.priority.toLowerCase()}>{item.priority} priority</span><span className="affected-count">{item.pages.length} page(s)</span></div><div className="diagnosis-grid"><div><small>LIKELY CAUSE</small><p>{item.cause}</p></div><div><small>RECOMMENDED ACTION</small><p>{item.action}</p></div></div><p className="diagnosis-note">{item.note}</p><details><summary>View affected pages</summary><ul>{item.pages.map((page:string)=><li key={page}>{page}</li>)}</ul></details></article>)}</div>}<p className="diagnosis-footnote">This first version uses transparent rule-based analysis. It does not change your website, verify Google ranking impact, or apply fixes automatically. Review every recommendation before making changes.</p></section>}
           <div className="crawl-page-list">{crawlResult.pages?.map((page: any) => <details className="crawl-page" key={page.url}>
             <summary><span className={page.status >= 200 && page.status < 400 ? 'crawl-http good' : 'crawl-http bad'}>{page.status || 'ERR'}</span><span className="crawl-page-title">{page.title || page.url}</span><span className="crawl-page-url">{page.url}</span><span className="crawl-page-count">{page.checks?.filter((c: any) => c.status !== 'pass').length || 0} issues</span></summary>
             <div className="crawl-checks">{page.checks?.map((item: any) => <div className="scan-check" key={item.id}><span className={`check-status ${item.status}`}>{item.status === 'pass' ? <CheckCircle2 size={15}/> : item.status === 'error' ? <X size={15}/> : <CircleHelp size={15}/>}</span><div><b>{item.label}</b><p>{item.detail}</p></div><span className={`status-label ${item.status}`}>{item.status}</span></div>)}</div>
