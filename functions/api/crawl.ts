@@ -25,27 +25,49 @@ function validateUrl(value: string): URL {
   }
   return u;
 }
+const RETRYABLE_STATUS = new Set([408, 425, 429, 500, 502, 503, 504]);
+const MAX_FETCH_ATTEMPTS = 3;
+
 async function getPage(start: URL, origin: string) {
   let current = new URL(start);
   for (let hop = 0; hop <= 3; hop++) {
     validateUrl(current.toString());
     if (current.origin !== origin) throw new Error("Redirect left the website origin.");
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
-    let response: Response;
-    try {
-      response = await fetch(current.toString(), {
-        redirect: "manual", signal: controller.signal,
-        headers: { "User-Agent": "ZaintokCrawler/0.1", "Accept": "text/html,application/xhtml+xml,*/*;q=0.4" }
-      });
-    } finally { clearTimeout(timer); }
+    let response: Response | null = null;
+    let lastError: unknown = null;
+    for (let attempt = 1; attempt <= MAX_FETCH_ATTEMPTS; attempt++) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
+      try {
+        response = await fetch(current.toString(), {
+          redirect: "manual", signal: controller.signal,
+          headers: { "User-Agent": "ZaintokCrawler/0.2", "Accept": "text/html,application/xhtml+xml,*/*;q=0.4" }
+        });
+        lastError = null;
+      } catch (error) {
+        lastError = error;
+      } finally {
+        clearTimeout(timer);
+      }
+      if (response && !RETRYABLE_STATUS.has(response.status)) break;
+      if (attempt < MAX_FETCH_ATTEMPTS) {
+        const retryAfter = response?.headers.get("retry-after");
+        const retrySeconds = retryAfter && /^\\d+$/.test(retryAfter) ? Number(retryAfter) : 0;
+        const delay = Math.min(2000, retrySeconds * 1000 || attempt * 700);
+        await new Promise(resolve => setTimeout(resolve, delay));
+      }
+    }
+    if (!response) {
+      const message = lastError instanceof Error ? lastError.message : "Could not fetch this page after 3 attempts.";
+      throw new Error(`Temporary fetch failure after 3 attempts: ${message}`);
+    }
     if ([301,302,303,307,308].includes(response.status)) {
       const loc = response.headers.get("location");
-      if (!loc || hop === 3) return { response, finalUrl: current };
+      if (!loc || hop === 3) return { response, finalUrl: current, attempts: MAX_FETCH_ATTEMPTS };
       current = validateUrl(new URL(loc, current).toString());
       continue;
     }
-    return { response, finalUrl: current };
+    return { response, finalUrl: current, attempts: MAX_FETCH_ATTEMPTS };
   }
   throw new Error("Too many redirects.");
 }
@@ -117,8 +139,16 @@ export const onRequestPost = async ({request}: PagesContext) => {
         const type = response.headers.get("content-type") || "";
         const item: any = {url:currentString, finalUrl:finalUrl.toString(), status:response.status, title:"", description:"", h1Count:0, h2Count:0, internalLinks:0, checks:[], linkUrls:[]};
         if (!response.ok) {
-          item.checks.push({id:"http",status:"error",label:"HTTP status",detail:`Server returned HTTP ${response.status}.`});
-          brokenLinks.push({url:currentString,status:response.status});
+          const transient = [408, 425, 429, 500, 502, 503, 504].includes(response.status);
+          const detail = response.status === 503
+            ? "The server returned 503 Service Unavailable after 3 attempts. This is a temporary fetch/availability signal, not a confirmed on-page SEO issue."
+            : response.status === 429
+              ? "The website rate-limited the crawler (HTTP 429) after 3 attempts. Reduce crawl frequency and retry later."
+              : response.status === 403
+                ? "The website or its security layer denied the crawler request (HTTP 403). Check bot/firewall rules; this does not prove the page is broken."
+                : `Server returned HTTP ${response.status} after up to 3 attempts.`;
+          item.checks.push({id:transient ? "fetch-transient" : "http",status:transient || response.status === 403 ? "warning" : "error",label:transient ? "Temporary fetch failure" : "HTTP status",detail,attempts:3,classification:transient ? "temporary" : response.status === 403 ? "access-blocked" : "permanent-response"});
+          if (!transient && response.status !== 403) brokenLinks.push({url:currentString,status:response.status});
           pages.push(item);
           continue;
         }
