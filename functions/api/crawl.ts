@@ -190,8 +190,10 @@ export const onRequestPost = async ({request}: PagesContext) => {
           if (!queued.has(link) && !visited.has(link) && queued.size < 5000) { queued.add(link); queue.push(link); discovered++; }
         }
       } catch (e) {
-        pages.push({url:currentString,finalUrl:currentString,status:0,title:"",description:"",h1Count:0,internalLinks:0,checks:[{id:"fetch",status:"error",label:"Page fetch",detail:e instanceof Error?e.message:"Could not fetch this page."}]});
-        brokenLinks.push({url:currentString,status:0});
+        const message = e instanceof Error ? e.message : "Could not fetch this page.";
+        const temporary = message.startsWith("Temporary fetch failure");
+        pages.push({url:currentString,finalUrl:currentString,status:0,title:"",description:"",h1Count:0,internalLinks:0,checks:[{id:temporary ? "fetch-transient" : "fetch",status:temporary ? "warning" : "error",label:temporary ? "Temporary fetch failure" : "Page fetch",detail:message,classification:temporary ? "temporary" : "fetch-error"}]});
+        if (!temporary) brokenLinks.push({url:currentString,status:0});
       }
     }
     const titleGroups = new Map<string, any[]>();
