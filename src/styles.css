@@ -48,3 +48,31 @@
 .crawl-broken>b{font-size:10px;color:#b84e4e}
 .crawl-broken p{font-size:9px;color:#9b6262;overflow-wrap:anywhere}
 @media(max-width:760px){.connect-form{height:auto;flex-wrap:wrap;padding:8px}.connect-form>svg{display:none}.connect-form input{flex-basis:100%;height:28px}.connect-form button{flex:1;justify-content:center}.crawl-page summary{grid-template-columns:38px 1fr 50px;gap:7px}.crawl-page-url{grid-column:2;grid-row:2}.crawl-page-count{grid-column:3;grid-row:1}.crawl-checks{padding-left:5px}}
+
+
+/* Root cause diagnosis */
+.crawl-head-actions{display:flex;align-items:center;gap:12px}
+.analyze-button{display:inline-flex;align-items:center;justify-content:center;gap:7px;border:0;border-radius:8px;padding:10px 13px;color:#fff;background:linear-gradient(100deg,#367bff,#8056e9);font:600 10px 'DM Sans';cursor:pointer;white-space:nowrap}
+.analyze-button:hover{filter:brightness(1.06)}
+.diagnosis-panel{margin-top:15px;padding:17px;background:#f9faff;border:1px solid #e7eaff;border-radius:11px}
+.diagnosis-heading{display:flex;align-items:flex-start;justify-content:space-between;gap:12px}
+.diagnosis-heading h3{font:700 15px Manrope,sans-serif;color:#202b48;margin:7px 0 4px}
+.diagnosis-heading p{font-size:10px;color:#8993a9;margin:0;line-height:1.5}
+.diagnosis-count{font-size:9px;color:#6665c9;background:#efefff;border-radius:20px;padding:6px 9px;white-space:nowrap}
+.diagnosis-list{display:grid;gap:10px;margin-top:14px}
+.diagnosis-item{background:#fff;border:1px solid #e9edf7;border-radius:9px;padding:13px}
+.diagnosis-item-top{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.diagnosis-item-top>b{font-size:11px;color:#303b59;flex:1}
+.priority,.affected-count{font-size:8px;font-weight:700;border-radius:5px;padding:4px 7px}
+.priority-high{color:#bd4e58;background:#fff0f1}.priority-medium{color:#bd7a1e;background:#fff5e6}.priority-low{color:#6876a0;background:#eef2ff}
+.affected-count{color:#78839b;background:#f3f5fa}
+.diagnosis-grid{display:grid;grid-template-columns:1fr 1fr;gap:15px;margin-top:12px}
+.diagnosis-grid small{font-size:8px;letter-spacing:.8px;font-weight:700;color:#929bb1}
+.diagnosis-grid p{font-size:10px;line-height:1.55;color:#596681;margin:5px 0 0}
+.diagnosis-note{font-size:9px;line-height:1.5;color:#929bb1;background:#f8f9fc;border-radius:6px;padding:8px;margin:10px 0}
+.diagnosis-item details summary{font-size:9px;color:#6264c9;cursor:pointer}
+.diagnosis-item details ul{padding-left:18px;max-height:120px;overflow:auto}
+.diagnosis-item details li{font-size:9px;color:#78839b;overflow-wrap:anywhere;margin:5px 0}
+.diagnosis-footnote{font-size:9px;color:#929bb1;line-height:1.55;margin:13px 0 0}
+.diagnosis-empty{display:flex;align-items:center;gap:8px;padding:18px 5px;color:#299b70;font-size:11px}
+@media(max-width:760px){.crawl-head-actions{align-items:flex-end;flex-direction:column;gap:8px}.analyze-button{font-size:9px;padding:9px}.diagnosis-panel{padding:12px}.diagnosis-heading{flex-direction:column}.diagnosis-grid{grid-template-columns:1fr;gap:10px}}
