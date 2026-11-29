@@ -1,0 +1,118 @@
+type Env = {
+  INTEGRATION_ADMIN_KEY?: string;
+  WP_SITE_URL?: string;
+  WP_USERNAME?: string;
+  WP_APP_PASSWORD?: string;
+  GITHUB_TOKEN?: string;
+  GITHUB_OWNER?: string;
+  GITHUB_REPO?: string;
+  CF_ACCOUNT_ID?: string;
+  CF_API_TOKEN?: string;
+};
+
+type Context = { request: Request; env: Env };
+
+function json(data: unknown, status = 200) {
+  return Response.json(data, { status, headers: { "Cache-Control": "no-store" } });
+}
+
+function constantTimeEqual(a: string, b: string): boolean {
+  if (!a || !b || a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return diff === 0;
+}
+
+function validWordPressUrl(value: string): URL {
+  const url = new URL(value);
+  const host = url.hostname.toLowerCase();
+  if (url.protocol !== "https:" || url.username || url.password ||
+      host === "localhost" || host.endsWith(".localhost") || host.endsWith(".local") ||
+      host.endsWith(".internal") || host.includes(":") ||
+      /^(10|127|169\\.254|192\\.168)\\./.test(host) ||
+      /^172\\.(1[6-9]|2[0-9]|3[01])\\./.test(host)) {
+    throw new Error("WordPress URL must be a public HTTPS site.");
+  }
+  url.hash = "";
+  return url;
+}
+
+async function timedFetch(url: string, init: RequestInit = {}) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 10000);
+  try {
+    return await fetch(url, { ...init, signal: controller.signal, redirect: "error" });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export const onRequestPost = async ({ request, env }: Context) => {
+  const origin = request.headers.get("Origin");
+  if (origin && origin !== new URL(request.url).origin) return json({ error: "Cross-origin request blocked." }, 403);
+
+  if (!env.INTEGRATION_ADMIN_KEY) {
+    return json({ error: "Private integration testing is not enabled. Add INTEGRATION_ADMIN_KEY as a Cloudflare Pages secret first." }, 503);
+  }
+  const suppliedKey = request.headers.get("X-Zaintok-Admin-Key") || "";
+  if (!constantTimeEqual(suppliedKey, env.INTEGRATION_ADMIN_KEY)) {
+    return json({ error: "Access denied. The private integration key is missing or incorrect." }, 401);
+  }
+
+  let body: { platform?: string };
+  try { body = await request.json() as { platform?: string }; }
+  catch { return json({ error: "Invalid request body." }, 400); }
+
+  if (body.platform === "wordpress") {
+    if (!env.WP_SITE_URL || !env.WP_USERNAME || !env.WP_APP_PASSWORD) {
+      return json({ ok: false, platform: "wordpress", message: "Missing one or more WP_* server-side secrets." }, 400);
+    }
+    try {
+      const site = validWordPressUrl(env.WP_SITE_URL);
+      const endpoint = new URL("/wp-json/wp/v2/users/me?context=edit", site);
+      const auth = btoa(unescape(encodeURIComponent(env.WP_USERNAME + ":" + env.WP_APP_PASSWORD)));
+      const response = await timedFetch(endpoint.toString(), {
+        headers: { Authorization: `Basic ${auth}`, Accept: "application/json", "User-Agent": "Zaintok-Integration-Check/1.0" }
+      });
+      if (!response.ok) return json({ ok: false, platform: "wordpress", message: response.status === 401 || response.status === 403 ? "WordPress rejected the credentials or the account lacks the required REST API access." : `WordPress returned HTTP ${response.status}.` }, 502);
+      const data = await response.json() as { name?: string; slug?: string };
+      return json({ ok: true, platform: "wordpress", message: "WordPress credentials verified. No content was changed.", account: data.name || data.slug || "Authenticated user" });
+    } catch (error) {
+      return json({ ok: false, platform: "wordpress", message: error instanceof Error ? error.message : "WordPress connection failed." }, 502);
+    }
+  }
+
+  if (body.platform === "github") {
+    if (!env.GITHUB_TOKEN || !env.GITHUB_OWNER || !env.GITHUB_REPO) {
+      return json({ ok: false, platform: "github", message: "Missing one or more GITHUB_* server-side secrets." }, 400);
+    }
+    try {
+      const response = await timedFetch(`https://api.github.com/repos/${encodeURIComponent(env.GITHUB_OWNER)}/${encodeURIComponent(env.GITHUB_REPO)}`, {
+        headers: { Authorization: `Bearer ${env.GITHUB_TOKEN}`, Accept: "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "Zaintok-Integration-Check" }
+      });
+      if (!response.ok) return json({ ok: false, platform: "github", message: response.status === 401 || response.status === 403 || response.status === 404 ? "GitHub could not verify access to this repository. Check token scope, owner and repository." : `GitHub returned HTTP ${response.status}.` }, 502);
+      const data = await response.json() as { full_name?: string; permissions?: { contents?: string; pull_requests?: string } };
+      return json({ ok: true, platform: "github", message: "GitHub repository access verified. No branch or commit was created.", repository: data.full_name, permissions: { contents: data.permissions?.contents || "not reported", pullRequests: data.permissions?.pull_requests || "not reported" } });
+    } catch {
+      return json({ ok: false, platform: "github", message: "Could not reach GitHub. Check the repository settings and try again." }, 502);
+    }
+  }
+
+  if (body.platform === "cloudflare") {
+    if (!env.CF_ACCOUNT_ID || !env.CF_API_TOKEN) {
+      return json({ ok: false, platform: "cloudflare", message: "Missing CF_ACCOUNT_ID or CF_API_TOKEN server-side secret." }, 400);
+    }
+    try {
+      const response = await timedFetch(`https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(env.CF_ACCOUNT_ID)}/pages/projects`, {
+        headers: { Authorization: `Bearer ${env.CF_API_TOKEN}`, Accept: "application/json" }
+      });
+      const data = await response.json() as { success?: boolean; result?: { name: string }[]; errors?: { message?: string }[] };
+      if (!response.ok || !data.success) return json({ ok: false, platform: "cloudflare", message: data.errors?.[0]?.message || `Cloudflare returned HTTP ${response.status}. Check account ID and Pages permissions.` }, 502);
+      return json({ ok: true, platform: "cloudflare", message: "Cloudflare Pages account access verified. No deployment was triggered.", projects: (data.result || []).map(project => project.name).slice(0, 20) });
+    } catch {
+      return json({ ok: false, platform: "cloudflare", message: "Could not reach Cloudflare. Check the account settings and try again." }, 502);
+    }
+  }
+
+  return json({ error: "Choose wordpress, github or cloudflare." }, 400);
+};
