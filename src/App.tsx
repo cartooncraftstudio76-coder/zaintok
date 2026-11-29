@@ -153,11 +153,17 @@ export default function App() {
         headers: { 'Content-Type': 'application/json', 'X-Zaintok-Admin-Key': integrationKey },
         body: JSON.stringify({ platform })
       })
-      const data = await response.json()
-      setIntegrationResult(current => ({ ...current, [platform]: data }))
-      setNotice(data.message || data.error || 'Connection test finished.')
-    } catch {
-      setNotice('Connection test could not reach the Zaintok API.')
+      const raw = await response.text()
+      let data: any
+      try { data = JSON.parse(raw) } catch { data = { error: raw.slice(0, 240) || 'The API returned an empty or non-JSON response.' } }
+      const result = { ...data, httpStatus: response.status, ok: response.ok && data.ok === true }
+      setIntegrationResult(current => ({ ...current, [platform]: result }))
+      setNotice(data.message || data.error || `Connection test returned HTTP ${response.status}.`)
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Unknown network error.'
+      const result = { ok: false, message: `Connection test could not reach the Zaintok API: ${message}` }
+      setIntegrationResult(current => ({ ...current, [platform]: result }))
+      setNotice(result.message)
     } finally {
       setIntegrationTesting('')
     }
@@ -317,6 +323,11 @@ export default function App() {
           <div className="repair-toolbar"><div><h3>Private connection test access</h3><p>For a single-owner test workspace only. This key is checked server-side and is not saved by Zaintok.</p></div><span className="workflow-badge">READ-ONLY</span></div>
           <input type="password" value={integrationKey} onChange={e=>setIntegrationKey(e.target.value)} placeholder="Enter INTEGRATION_ADMIN_KEY" autoComplete="off" style={{width:'100%',maxWidth:460,marginTop:10}} />
           <p className="muted-label" style={{marginTop:8}}>First add INTEGRATION_ADMIN_KEY as an encrypted Cloudflare Pages secret. Never use this single-key mode for public multi-user accounts.</p>
+          {Object.entries(integrationResult).filter(([, value]) => value).map(([platform, value]: [string, any]) => <div key={platform} role="status" style={{marginTop:12,padding:12,borderRadius:10,border:'1px solid var(--border, #dbe3ef)',background:value.ok?'#effaf4':'#fff7ed',color:'#172033'}}>
+            <b>{platform.toUpperCase()} test · {value.ok ? 'Connected' : 'Needs attention'}</b>
+            <p style={{margin:'5px 0 0'}}>{value.message || value.error || 'The test returned no details.'}</p>
+            {value.httpStatus && <small>HTTP {value.httpStatus}</small>}
+          </div>)}
         </section>
         <div className="repair-summary-grid">
           <div><small>WORDPRESS</small><b>Connector setup</b><p>Application Password + site URL</p></div>
