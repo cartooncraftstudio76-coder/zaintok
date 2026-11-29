@@ -135,6 +135,8 @@ export default function App() {
   const [analysisOpen, setAnalysisOpen] = useState(false)
   const [selectedFinding, setSelectedFinding] = useState<any>(null)
   const [menuOpen, setMenuOpen] = useState(false)
+  const [repairFilter, setRepairFilter] = useState('All proposals')
+  const [approvedFixes, setApprovedFixes] = useState<string[]>([])
   const isOverview = active === 'Overview'
   async function crawlWebsite() {
     const normalized = url.trim()
@@ -283,6 +285,26 @@ export default function App() {
                   {crawlResult.brokenLinks?.length > 0 && <div className="crawl-broken"><b>Pages with fetch errors / broken responses</b>{crawlResult.brokenLinks.map((item: any) => <p key={item.url}>{item.status || 'Error'} · {item.url}</p>)}</div>}
                 </section>}
         {!crawlResult && <section className="panel"><b>No crawl report yet</b><p>Start a full website crawl to see crawled pages, warnings, errors and root-cause analysis here.</p></section>}
+      </div> : active === 'AI Repair Center' ? <div className="content repair-view">
+        <div className="welcome-row"><div><div className="eyebrow"><WandSparkles size={14}/> CONTROLLED WEBSITE REPAIRS</div><h1>AI Repair Center</h1><p className="subhead">Turn crawl findings into reviewed, traceable repair proposals.</p></div><span className="workflow-badge">REPAIR CENTER 1.0</span></div>
+        <section className="repair-banner"><div className="repair-banner-icon"><ShieldCheck size={22}/></div><div><b>Safe-by-design repair workflow</b><p>Review each proposal, approve only what you want, then connect a supported website integration to apply and verify changes.</p></div></section>
+        {!crawlResult ? <section className="panel repair-empty"><div className="coming-icon"><FileSearch size={24}/></div><h2>Run a full website crawl first</h2><p>Repair proposals are generated from actual page-level crawl findings. No sample issues or guessed fixes are shown.</p><button onClick={() => setActive('Site Audit')}>Open Site Audit</button></section> : (() => {
+          const findings = buildDiagnosis(crawlResult);
+          const proposals = findings.flatMap((item:any) => item.pages.map((finding:any) => {
+            const safeIds = ['image-alt','title-length','description-length'];
+            const approvalIds = ['title','description','h1','h2','duplicate-title','duplicate-description'];
+            const category = safeIds.includes(item.id) ? 'Safe to Repair' : approvalIds.includes(item.id) ? 'Approval Required' : 'Manual Review';
+            const id = item.id + '|' + finding.url;
+            return {id,label:item.label,url:finding.url,category,priority:item.priority,detail:finding.check.detail,action:item.action,note:item.note};
+          }));
+          const visible = repairFilter === 'All proposals' ? proposals : proposals.filter((p:any)=>p.category===repairFilter);
+          const counts = {'Safe to Repair':proposals.filter((p:any)=>p.category==='Safe to Repair').length,'Approval Required':proposals.filter((p:any)=>p.category==='Approval Required').length,'Manual Review':proposals.filter((p:any)=>p.category==='Manual Review').length};
+          return <><div className="repair-summary-grid"><div><small>TOTAL PROPOSALS</small><b>{proposals.length}</b></div><div><small>SAFE CANDIDATES</small><b>{counts['Safe to Repair']}</b></div><div><small>APPROVAL REQUIRED</small><b>{counts['Approval Required']}</b></div><div><small>MANUAL REVIEW</small><b>{counts['Manual Review']}</b></div></div>
+            <div className="repair-toolbar"><div><h3>Repair proposals</h3><p>{crawlResult.summary?.pagesCrawled ?? 0} crawled pages · Based on latest in-session crawl</p></div><select value={repairFilter} onChange={e=>setRepairFilter(e.target.value)}><option>All proposals</option><option>Safe to Repair</option><option>Approval Required</option><option>Manual Review</option></select></div>
+            {visible.length===0 ? <div className="repair-empty panel"><CheckCircle2 size={22}/><b>No proposals in this category</b><p>Run or review another crawl to refresh the findings.</p></div> : <div className="repair-list">{visible.map((p:any)=><article className="repair-card" key={p.id}><div className="repair-card-top"><div><span className={'repair-category '+(p.category==='Safe to Repair'?'safe':p.category==='Approval Required'?'approval':'manual')}>{p.category}</span><h4>{p.label}</h4></div><span className={'priority priority-'+p.priority.toLowerCase()}>{p.priority}</span></div><a href={p.url} target="_blank" rel="noopener noreferrer">{p.url}</a><p className="repair-evidence">{p.detail}</p><div className="repair-action"><small>PROPOSED ACTION</small><p>{p.action}</p><small>{p.note}</small></div><div className="repair-card-footer">{p.category==='Manual Review' ? <span>Requires a human decision; no approval action is offered.</span> : <><span>{approvedFixes.includes(p.id)?'Marked approved in this session':'Proposal only — website not changed'}</span><button className={approvedFixes.includes(p.id)?'repair-approved':''} onClick={()=>setApprovedFixes(v=>v.includes(p.id)?v.filter(x=>x!==p.id):[...v,p.id])}>{approvedFixes.includes(p.id)?'Undo approval':'Approve proposal'}</button></>}</div></article>)}</div>}
+            <section className="repair-safety-note"><LockKeyhole size={17}/><div><b>Important: approval is not execution</b><p>Approvals are currently saved only in this open browser session. This build does not write to your website, create backups, apply changes, verify fixes, or roll back edits. Those require a secure site connection and write-enabled integration. No website content has been modified.</p></div></section>
+          </>;
+        })()}</>}
       </div> : <div className="content placeholder-view"><div className="eyebrow"><Sparkles size={14}/> ZAINTOK WORKSPACE</div><h1>{active}</h1><p className="subhead">This module is part of the Zaintok product roadmap.</p><div className="coming-card"><div className="coming-icon"><WandSparkles size={25}/></div><h2>Coming in the next build</h2><p>The {active} module is not connected in this frontend preview yet. Core scanning, diagnosis and repair services will be developed next.</p><button onClick={() => setActive('Overview')}>Back to overview</button></div></div>}
     </main>
   </div>
