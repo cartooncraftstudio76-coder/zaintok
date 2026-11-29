@@ -8,7 +8,7 @@ import {
 
 const nav = [
   { label: 'Overview', icon: LayoutDashboard },
-  { label: 'Websites', icon: Globe2 },
+  { label: 'Website Integrations', icon: Globe2 },
   { label: 'Site Audit', icon: FileSearch },
   { label: 'AI Repair Center', icon: WandSparkles },
   { label: 'GEO & AEO', icon: Bot },
@@ -285,7 +285,7 @@ export default function App() {
                   {crawlResult.brokenLinks?.length > 0 && <div className="crawl-broken"><b>Pages with fetch errors / broken responses</b>{crawlResult.brokenLinks.map((item: any) => <p key={item.url}>{item.status || 'Error'} · {item.url}</p>)}</div>}
                 </section>}
         {!crawlResult && <section className="panel"><b>No crawl report yet</b><p>Start a full website crawl to see crawled pages, warnings, errors and root-cause analysis here.</p></section>}
-      </div> : active === 'Websites' ? <div className="content repair-view">
+      </div> : active === 'Website Integrations' ? <div className="content repair-view">
         <div className="welcome-row"><div><div className="eyebrow"><Globe2 size={14}/> SECURE PLATFORM CONNECTIONS</div><h1>Website Integrations</h1><p className="subhead">Connect WordPress and Cloudflare + GitHub to prepare controlled repairs.</p></div><span className="workflow-badge">INTEGRATIONS 1.0</span></div>
         <section className="repair-banner"><div className="repair-banner-icon"><ShieldCheck size={22}/></div><div><b>Credentials stay server-side</b><p>Never paste passwords or API tokens into chat or website URLs. Add them as encrypted Cloudflare Pages environment secrets.</p></div></section>
         <div className="repair-summary-grid">
