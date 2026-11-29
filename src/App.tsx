@@ -291,8 +291,8 @@ export default function App() {
         {!crawlResult ? <section className="panel repair-empty"><div className="coming-icon"><FileSearch size={24}/></div><h2>Run a full website crawl first</h2><p>Repair proposals are generated from actual page-level crawl findings. No sample issues or guessed fixes are shown.</p><button onClick={() => setActive('Site Audit')}>Open Site Audit</button></section> : (() => {
           const findings = buildDiagnosis(crawlResult);
           const proposals = findings.flatMap((item:any) => item.pages.map((finding:any) => {
-            const safeIds = ['image-alt','title-length','description-length'];
-            const approvalIds = ['title','description','h1','h2','duplicate-title','duplicate-description'];
+            const safeIds:string[] = [];
+            const approvalIds = ['title','title-length','description','description-length','h1','h2','duplicate-title','duplicate-description'];
             const category = safeIds.includes(item.id) ? 'Safe to Repair' : approvalIds.includes(item.id) ? 'Approval Required' : 'Manual Review';
             const id = item.id + '|' + finding.url;
             return {id,label:item.label,url:finding.url,category,priority:item.priority,detail:finding.check.detail,action:item.action,note:item.note};
