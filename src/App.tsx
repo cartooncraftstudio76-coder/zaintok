@@ -285,6 +285,29 @@ export default function App() {
                   {crawlResult.brokenLinks?.length > 0 && <div className="crawl-broken"><b>Pages with fetch errors / broken responses</b>{crawlResult.brokenLinks.map((item: any) => <p key={item.url}>{item.status || 'Error'} · {item.url}</p>)}</div>}
                 </section>}
         {!crawlResult && <section className="panel"><b>No crawl report yet</b><p>Start a full website crawl to see crawled pages, warnings, errors and root-cause analysis here.</p></section>}
+      </div> : active === 'Websites' ? <div className="content repair-view">
+        <div className="welcome-row"><div><div className="eyebrow"><Globe2 size={14}/> SECURE PLATFORM CONNECTIONS</div><h1>Website Integrations</h1><p className="subhead">Connect WordPress and Cloudflare + GitHub to prepare controlled repairs.</p></div><span className="workflow-badge">INTEGRATIONS 1.0</span></div>
+        <section className="repair-banner"><div className="repair-banner-icon"><ShieldCheck size={22}/></div><div><b>Credentials stay server-side</b><p>Never paste passwords or API tokens into chat or website URLs. Add them as encrypted Cloudflare Pages environment secrets.</p></div></section>
+        <div className="repair-summary-grid">
+          <div><small>WORDPRESS</small><b>Connector setup</b><p>Application Password + site URL</p></div>
+          <div><small>CLOUDFLARE PAGES</small><b>Connector setup</b><p>Account ID + API token</p></div>
+          <div><small>GITHUB</small><b>Connector setup</b><p>Fine-grained repository token</p></div>
+          <div><small>REPAIR SAFETY</small><b>Approval required</b><p>No silent publishing</p></div>
+        </div>
+        <div className="repair-list">
+          <article className="repair-card"><div className="repair-card-top"><div><span className="repair-category approval">WORDPRESS</span><h4>WordPress site connection</h4></div><span className="priority priority-medium">Not connected</span></div>
+            <p>Use a dedicated WordPress user with only the permissions needed for approved SEO updates. Generate an Application Password from that user's profile.</p>
+            <div className="repair-action"><small>CLOUDFLARE PAGES ENVIRONMENT SECRETS</small><p><code>WP_SITE_URL</code> · <code>WP_USERNAME</code> · <code>WP_APP_PASSWORD</code></p><small>For multiple sites, credentials must be stored per authenticated workspace; global single-site secrets are only suitable for a private test environment.</small></div>
+            <div className="repair-card-footer"><span>WordPress write connector is not enabled yet.</span><button onClick={()=>setNotice('WordPress setup: create a dedicated user, generate an Application Password, then add the three WP_* secrets in Cloudflare Pages. Do not share the password here.')}>Show setup steps</button></div>
+          </article>
+          <article className="repair-card"><div className="repair-card-top"><div><span className="repair-category approval">CLOUDFLARE + GITHUB</span><h4>Static website connection</h4></div><span className="priority priority-medium">Not connected</span></div>
+            <p>Repairs should be committed to a separate branch first, built and previewed, then merged only after approval. Rollback uses a prior verified commit.</p>
+            <div className="repair-action"><small>REQUIRED SERVER-SIDE SECRETS</small><p><code>GITHUB_TOKEN</code> · <code>GITHUB_OWNER</code> · <code>GITHUB_REPO</code> · <code>CF_ACCOUNT_ID</code> · <code>CF_API_TOKEN</code></p><small>Use least-privilege access limited to the target repository and required Pages operations.</small></div>
+            <div className="repair-card-footer"><span>GitHub branch and deployment connector is not enabled yet.</span><button onClick={()=>setNotice('GitHub setup: create a fine-grained token restricted to the target repository. Cloudflare token should be limited to the target account and Pages project. Add secrets in Cloudflare Pages settings.')}>Show setup steps</button></div>
+          </article>
+        </div>
+        {notice && <div className="notice">{notice}</div>}
+        <section className="repair-safety-note"><LockKeyhole size={17}/><div><b>Connection status</b><p>This screen is the integration setup workspace. It does not yet test credentials or apply changes. Never enable write access until backup, authorization checks, preview diffs, audit logs and rollback are implemented and tested.</p></div></section>
       </div> : active === 'AI Repair Center' ? <div className="content repair-view">
         <div className="welcome-row"><div><div className="eyebrow"><WandSparkles size={14}/> CONTROLLED WEBSITE REPAIRS</div><h1>AI Repair Center</h1><p className="subhead">Turn crawl findings into reviewed, traceable repair proposals.</p></div><span className="workflow-badge">REPAIR CENTER 1.0</span></div>
         <section className="repair-banner"><div className="repair-banner-icon"><ShieldCheck size={22}/></div><div><b>Safe-by-design repair workflow</b><p>Review each proposal, approve only what you want, then connect a supported website integration to apply and verify changes.</p></div></section>
