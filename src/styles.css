@@ -195,3 +195,10 @@
 .repair-empty h2{font:700 16px Manrope;color:#283452;margin:12px 0 5px}
 .repair-empty p{font-size:10px;line-height:1.6;color:#8993a9}
 @media(max-width:760px){.repair-summary-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:7px}.repair-summary-grid>div{padding:10px}.repair-toolbar{align-items:flex-start;flex-direction:column}.repair-toolbar select{width:100%}.repair-card-footer{align-items:flex-start;flex-direction:column}.repair-card-footer button{width:100%}.repair-banner{padding:13px}.repair-view{padding-top:25px}}
+
+/* Website integration setup */
+.repair-view code{font-size:12px;background:#eef3ff;color:#344b91;padding:3px 6px;border-radius:5px;overflow-wrap:anywhere}
+.repair-view .repair-summary-grid>div p{margin:7px 0 0;color:#71809b;font-size:12px}
+.repair-view .repair-card>p{color:#65738d;font-size:13px;line-height:1.65;margin:10px 0}
+.repair-view .repair-card-footer button{border:0;border-radius:8px;background:linear-gradient(110deg,#2869f5,#7953e8);color:#fff;font-weight:650;padding:9px 13px;cursor:pointer}
+@media(max-width:700px){.repair-view .repair-summary-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.repair-view .repair-card-footer{align-items:flex-start;flex-direction:column}}
