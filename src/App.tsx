@@ -295,6 +295,7 @@ export default function App() {
                 {crawlResult.indexability.crawledPagesMissingFromSitemap.length ? crawlResult.indexability.crawledPagesMissingFromSitemap.slice(0,10).map((p:any)=><p key={p.url}><a href={p.url} target="_blank" rel="noopener noreferrer">{p.url}</a></p>) : <p>All successfully crawled pages were found in the parsed sitemap.</p>}
               </div>
             </div>
+            {crawlResult.indexability.canonicalIssues.length>0 && <details style={{marginTop:12}}><summary>Canonical URLs to review ({crawlResult.indexability.canonicalIssues.length})</summary><ul>{crawlResult.indexability.canonicalIssues.map((p:any)=><li key={p.url}><a href={p.url} target="_blank" rel="noopener noreferrer">{p.url}</a> → {p.canonical} · {p.issue}</li>)}</ul></details>}
             {crawlResult.indexability.sitemapUrlsNotCrawled.length>0 && <details style={{marginTop:12}}><summary>Sitemap URLs not crawled ({crawlResult.indexability.sitemapUrlsNotCrawled.length})</summary><ul>{crawlResult.indexability.sitemapUrlsNotCrawled.map((p:any)=><li key={p.url}><a href={p.url} target="_blank" rel="noopener noreferrer">{p.url}</a></li>)}</ul></details>}
             {crawlResult.indexability.sitemap.errors.length>0 && <div className="notice">{crawlResult.indexability.sitemap.errors.join(' · ')}</div>}
             <p className="scan-disclaimer">Sitemap comparison uses same-origin sitemap URLs parsed in this run (up to 1,000 entries). A URL missing from the sitemap is a review item, not automatically an indexing error.</p>
@@ -383,6 +384,7 @@ export default function App() {
                 {crawlResult.indexability.crawledPagesMissingFromSitemap.length ? crawlResult.indexability.crawledPagesMissingFromSitemap.slice(0,10).map((p:any)=><p key={p.url}><a href={p.url} target="_blank" rel="noopener noreferrer">{p.url}</a></p>) : <p>All successfully crawled pages were found in the parsed sitemap.</p>}
               </div>
             </div>
+            {crawlResult.indexability.canonicalIssues.length>0 && <details style={{marginTop:12}}><summary>Canonical URLs to review ({crawlResult.indexability.canonicalIssues.length})</summary><ul>{crawlResult.indexability.canonicalIssues.map((p:any)=><li key={p.url}><a href={p.url} target="_blank" rel="noopener noreferrer">{p.url}</a> → {p.canonical} · {p.issue}</li>)}</ul></details>}
             {crawlResult.indexability.sitemapUrlsNotCrawled.length>0 && <details style={{marginTop:12}}><summary>Sitemap URLs not crawled ({crawlResult.indexability.sitemapUrlsNotCrawled.length})</summary><ul>{crawlResult.indexability.sitemapUrlsNotCrawled.map((p:any)=><li key={p.url}><a href={p.url} target="_blank" rel="noopener noreferrer">{p.url}</a></li>)}</ul></details>}
             {crawlResult.indexability.sitemap.errors.length>0 && <div className="notice">{crawlResult.indexability.sitemap.errors.join(' · ')}</div>}
             <p className="scan-disclaimer">Sitemap comparison uses same-origin sitemap URLs parsed in this run (up to 1,000 entries). A URL missing from the sitemap is a review item, not automatically an indexing error.</p>
