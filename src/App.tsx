@@ -279,6 +279,26 @@ export default function App() {
             {crawlResult.linkAnalysis.pagesWithoutOutgoing.length>0 && <details style={{marginTop:12}}><summary>Pages with no outgoing internal links ({crawlResult.linkAnalysis.pagesWithoutOutgoing.length})</summary><ul>{crawlResult.linkAnalysis.pagesWithoutOutgoing.map((p:any)=><li key={p.url}><a href={p.url} target="_blank" rel="noopener noreferrer">{p.url}</a></li>)}</ul></details>}
             <p className="scan-disclaimer">Orphan detection is limited to links discovered within this crawl and its page limit. Links not crawled are labelled unverified, not broken.</p>
           </section>}
+          {crawlResult.indexability && <section className="panel" style={{marginTop:18,padding:18}}>
+            <div className="panel-heading"><div><h3>Indexability & sitemap audit</h3><p>Robots directives and sitemap coverage found during this crawl.</p></div><span className="workflow-badge">TECHNICAL SEO</span></div>
+            <div className="scan-summary">
+              <div><b>{crawlResult.indexability.robotsTxt.found ? 'Found' : 'Not found'}</b><span>robots.txt · HTTP {crawlResult.indexability.robotsTxt.status || '—'}</span></div>
+              <div><b>{crawlResult.indexability.sitemap.urlCount}</b><span>Sitemap URLs</span></div>
+              <div><b>{crawlResult.indexability.pagesWithNoindex.length}</b><span>Noindex pages</span></div>
+              <div><b>{crawlResult.indexability.crawledPagesMissingFromSitemap.length}</b><span>Crawled pages missing from sitemap</span></div>
+            </div>
+            <div className="diagnosis-grid" style={{marginTop:16}}>
+              <div><h4>Pages with noindex</h4>
+                {crawlResult.indexability.pagesWithNoindex.length ? crawlResult.indexability.pagesWithNoindex.map((p:any)=><p key={p.url}><a href={p.url} target="_blank" rel="noopener noreferrer">{p.url}</a></p>) : <p>No noindex directives detected on crawled pages.</p>}
+              </div>
+              <div><h4>Pages not listed in sitemap</h4>
+                {crawlResult.indexability.crawledPagesMissingFromSitemap.length ? crawlResult.indexability.crawledPagesMissingFromSitemap.slice(0,10).map((p:any)=><p key={p.url}><a href={p.url} target="_blank" rel="noopener noreferrer">{p.url}</a></p>) : <p>All successfully crawled pages were found in the parsed sitemap.</p>}
+              </div>
+            </div>
+            {crawlResult.indexability.sitemapUrlsNotCrawled.length>0 && <details style={{marginTop:12}}><summary>Sitemap URLs not crawled ({crawlResult.indexability.sitemapUrlsNotCrawled.length})</summary><ul>{crawlResult.indexability.sitemapUrlsNotCrawled.map((p:any)=><li key={p.url}><a href={p.url} target="_blank" rel="noopener noreferrer">{p.url}</a></li>)}</ul></details>}
+            {crawlResult.indexability.sitemap.errors.length>0 && <div className="notice">{crawlResult.indexability.sitemap.errors.join(' · ')}</div>}
+            <p className="scan-disclaimer">Sitemap comparison uses same-origin sitemap URLs parsed in this run (up to 1,000 entries). A URL missing from the sitemap is a review item, not automatically an indexing error.</p>
+          </section>}
           <div className="crawl-page-list">{crawlResult.pages?.map((page: any) => <details className="crawl-page" key={page.url}>
             <summary><span className={page.status >= 200 && page.status < 400 ? 'crawl-http good' : 'crawl-http bad'}>{page.status || 'ERR'}</span><span className="crawl-page-title">{page.title || page.url}</span><span className="crawl-page-url">{page.url}</span><span className="crawl-page-count">{page.checks?.filter((c: any) => c.status !== 'pass').length || 0} issues</span></summary>
             <div className="crawl-checks">{page.checks?.map((item: any) => <div className="scan-check" key={item.id}><span className={`check-status ${item.status}`}>{item.status === 'pass' ? <CheckCircle2 size={15}/> : item.status === 'error' ? <X size={15}/> : <CircleHelp size={15}/>}</span><div><b>{item.label}</b><p>{item.detail}</p></div><span className={`status-label ${item.status}`}>{item.status}</span></div>)}</div>
@@ -346,6 +366,26 @@ export default function App() {
             </div>
             {crawlResult.linkAnalysis.pagesWithoutOutgoing.length>0 && <details style={{marginTop:12}}><summary>Pages with no outgoing internal links ({crawlResult.linkAnalysis.pagesWithoutOutgoing.length})</summary><ul>{crawlResult.linkAnalysis.pagesWithoutOutgoing.map((p:any)=><li key={p.url}><a href={p.url} target="_blank" rel="noopener noreferrer">{p.url}</a></li>)}</ul></details>}
             <p className="scan-disclaimer">Orphan detection is limited to links discovered within this crawl and its page limit. Links not crawled are labelled unverified, not broken.</p>
+          </section>}
+          {crawlResult.indexability && <section className="panel" style={{marginTop:18,padding:18}}>
+            <div className="panel-heading"><div><h3>Indexability & sitemap audit</h3><p>Robots directives and sitemap coverage found during this crawl.</p></div><span className="workflow-badge">TECHNICAL SEO</span></div>
+            <div className="scan-summary">
+              <div><b>{crawlResult.indexability.robotsTxt.found ? 'Found' : 'Not found'}</b><span>robots.txt · HTTP {crawlResult.indexability.robotsTxt.status || '—'}</span></div>
+              <div><b>{crawlResult.indexability.sitemap.urlCount}</b><span>Sitemap URLs</span></div>
+              <div><b>{crawlResult.indexability.pagesWithNoindex.length}</b><span>Noindex pages</span></div>
+              <div><b>{crawlResult.indexability.crawledPagesMissingFromSitemap.length}</b><span>Crawled pages missing from sitemap</span></div>
+            </div>
+            <div className="diagnosis-grid" style={{marginTop:16}}>
+              <div><h4>Pages with noindex</h4>
+                {crawlResult.indexability.pagesWithNoindex.length ? crawlResult.indexability.pagesWithNoindex.map((p:any)=><p key={p.url}><a href={p.url} target="_blank" rel="noopener noreferrer">{p.url}</a></p>) : <p>No noindex directives detected on crawled pages.</p>}
+              </div>
+              <div><h4>Pages not listed in sitemap</h4>
+                {crawlResult.indexability.crawledPagesMissingFromSitemap.length ? crawlResult.indexability.crawledPagesMissingFromSitemap.slice(0,10).map((p:any)=><p key={p.url}><a href={p.url} target="_blank" rel="noopener noreferrer">{p.url}</a></p>) : <p>All successfully crawled pages were found in the parsed sitemap.</p>}
+              </div>
+            </div>
+            {crawlResult.indexability.sitemapUrlsNotCrawled.length>0 && <details style={{marginTop:12}}><summary>Sitemap URLs not crawled ({crawlResult.indexability.sitemapUrlsNotCrawled.length})</summary><ul>{crawlResult.indexability.sitemapUrlsNotCrawled.map((p:any)=><li key={p.url}><a href={p.url} target="_blank" rel="noopener noreferrer">{p.url}</a></li>)}</ul></details>}
+            {crawlResult.indexability.sitemap.errors.length>0 && <div className="notice">{crawlResult.indexability.sitemap.errors.join(' · ')}</div>}
+            <p className="scan-disclaimer">Sitemap comparison uses same-origin sitemap URLs parsed in this run (up to 1,000 entries). A URL missing from the sitemap is a review item, not automatically an indexing error.</p>
           </section>}
           <div className="crawl-page-list">{crawlResult.pages?.map((page: any) => <details className="crawl-page" key={page.url}>
                     <summary><span className={page.status >= 200 && page.status < 400 ? 'crawl-http good' : 'crawl-http bad'}>{page.status || 'ERR'}</span><span className="crawl-page-title">{page.title || page.url}</span><span className="crawl-page-url">{page.url}</span><span className="crawl-page-count">{page.checks?.filter((c: any) => c.status !== 'pass').length || 0} issues</span></summary>
