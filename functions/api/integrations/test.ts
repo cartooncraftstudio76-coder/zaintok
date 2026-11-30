@@ -41,7 +41,7 @@ async function timedFetch(url: string, init: RequestInit = {}) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 10000);
   try {
-    return await fetch(url, { ...init, signal: controller.signal, redirect: "error" });
+    return await fetch(url, { ...init, signal: controller.signal, redirect: "follow" });
   } finally {
     clearTimeout(timer);
   }
