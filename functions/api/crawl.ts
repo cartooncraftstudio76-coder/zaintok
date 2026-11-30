@@ -30,12 +30,14 @@ const MAX_FETCH_ATTEMPTS = 3;
 
 async function getPage(start: URL, origin: string) {
   let current = new URL(start);
+  let attemptsUsed = 0;
   for (let hop = 0; hop <= 3; hop++) {
     validateUrl(current.toString());
     if (current.origin !== origin) throw new Error("Redirect left the website origin.");
     let response: Response | null = null;
     let lastError: unknown = null;
     for (let attempt = 1; attempt <= MAX_FETCH_ATTEMPTS; attempt++) {
+      attemptsUsed = attempt;
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
       try {
@@ -63,11 +65,11 @@ async function getPage(start: URL, origin: string) {
     }
     if ([301,302,303,307,308].includes(response.status)) {
       const loc = response.headers.get("location");
-      if (!loc || hop === 3) return { response, finalUrl: current, attempts: MAX_FETCH_ATTEMPTS };
+      if (!loc || hop === 3) return { response, finalUrl: current, attempts: attemptsUsed };
       current = validateUrl(new URL(loc, current).toString());
       continue;
     }
-    return { response, finalUrl: current, attempts: MAX_FETCH_ATTEMPTS };
+    return { response, finalUrl: current, attempts: attemptsUsed };
   }
   throw new Error("Too many redirects.");
 }
@@ -122,6 +124,7 @@ export const onRequestPost = async ({request}: PagesContext) => {
     const queue = [start.toString()];
     const queued = new Set(queue);
     const visited = new Set<string>();
+    const processedFinalUrls = new Set<string>();
     const pages: any[] = [];
     const brokenLinks: any[] = [];
     let discovered = 0;
@@ -143,6 +146,10 @@ export const onRequestPost = async ({request}: PagesContext) => {
         normalizedFinalUrl.search = "";
         if (normalizedFinalUrl.pathname.length > 1 && normalizedFinalUrl.pathname.endsWith("/")) normalizedFinalUrl.pathname = normalizedFinalUrl.pathname.slice(0, -1);
         const resolvedUrl = normalizedFinalUrl.toString();
+        // A different requested URL may redirect to a final URL already crawled.
+        // Keep one page record per final URL so aliases cannot create false duplicates.
+        if (processedFinalUrls.has(resolvedUrl)) continue;
+        processedFinalUrls.add(resolvedUrl);
         visited.add(resolvedUrl);
         const type = response.headers.get("content-type") || "";
         const item: any = {url:resolvedUrl, requestedUrl:currentString, finalUrl:resolvedUrl, status:response.status, title:"", description:"", h1Count:0, h2Count:0, internalLinks:0, checks:[], linkUrls:[]};
@@ -191,7 +198,7 @@ export const onRequestPost = async ({request}: PagesContext) => {
         item.checks.push({id:"h1",status:h1s.length===0?"error":h1s.length>1?"warning":"pass",label:"H1 heading",detail:h1s.length===0?"No H1 heading found.":`${h1s.length} H1 heading(s) found.`});
         item.checks.push({id:"h2",status:h2s.length===0?"warning":"pass",label:"H2 headings",detail:`${h2s.length} H2 heading(s) found.`});
         item.checks.push({id:"canonical",status:!canonicalHref?"warning":"pass",label:"Canonical URL",detail:canonicalHref?`Canonical URL: ${item.canonical}`:"No canonical link tag found."});
-        item.checks.push({id:"image-alt",status:missingAlt>0?"warning":"pass",label:"Image ALT attributes",detail:`${missingAlt} of ${images.length} images are missing descriptive ALT text.`});
+        item.checks.push({id:"image-alt",status:missingAlt>0?"warning":"pass",label:"Image ALT attributes",detail:`${missingAlt} of ${images.length} images have a missing or empty ALT attribute.`});
         item.checks.push({id:"https",status:finalUrl.protocol==="https:"?"pass":"warning",label:"HTTPS",detail:finalUrl.protocol==="https:"?"Page uses HTTPS.":"Page uses HTTP."});
         pages.push(item);
         for (const link of links) {
