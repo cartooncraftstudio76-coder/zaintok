@@ -2,6 +2,7 @@ type PagesContext = { request: Request };
 
 const MAX_PAGES = 50;
 const MAX_HTML_BYTES = 1_000_000;
+const MAX_SITEMAP_URLS = 1000;
 const TIMEOUT_MS = 10_000;
 
 function blockedHost(hostname: string): boolean {
@@ -178,8 +179,13 @@ export const onRequestPost = async ({request}: PagesContext) => {
         const h1s = [...html.matchAll(/<h1\b[^>]*>([\s\S]*?)<\/h1>/gi)].map(m=>textOf(m[1])).filter(Boolean);
         const h2s = [...html.matchAll(/<h2\b[^>]*>([\s\S]*?)<\/h2>/gi)].map(m=>textOf(m[1])).filter(Boolean);
         const links = extractLinks(html, finalUrl, origin);
-        const canonicalTag = (html.match(/<link\b(?=[^>]*\brel\s*=\s*["']canonical["'])[^>]*>/i)||[])[0] || "";
+        const canonicalTag = (html.match(/<link\b[^>]*>/gi) || []).find((tag:string) => /\brel\s*=\s*["'][^"']*canonical[^"']*["']/i.test(tag)) || "";
         const canonicalHref = canonicalTag.match(/\bhref\s*=\s*["']([^"']+)["']/i)?.[1] || "";
+        const robotsMeta = meta(html,"robots");
+        const googlebotMeta = meta(html,"googlebot");
+        const xRobotsTag = response.headers.get("x-robots-tag") || "";
+        const noindex = /\bnoindex\b/i.test(robotsMeta + " " + googlebotMeta + " " + xRobotsTag);
+        const nofollow = /\bnofollow\b/i.test(robotsMeta + " " + googlebotMeta + " " + xRobotsTag);
         const images = [...html.matchAll(/<img\b[^>]*>/gi)].map(m=>m[0]);
         const missingAlt = images.filter(tag => !/\balt\s*=\s*["'][^"']*["']/i.test(tag) || tag.match(/\balt\s*=\s*["']([^"']*)["']/i)?.[1].trim()==="").length;
         item.title = title;
@@ -189,6 +195,7 @@ export const onRequestPost = async ({request}: PagesContext) => {
         item.internalLinks = links.length;
         item.linkUrls = links;
         item.canonical = canonicalHref ? new URL(canonicalHref, finalUrl).toString() : "";
+        item.robots = {meta:robotsMeta,googlebot:googlebotMeta,xRobotsTag,noindex,nofollow};
         item.imageCount = images.length;
         item.imagesMissingAlt = missingAlt;
         item.checks.push({id:"title",status:!title?"error":title.length<10||title.length>60?"warning":"pass",label:"Title",detail:!title?"Missing page title.":`Title found (${title.length} characters).`});
@@ -197,7 +204,8 @@ export const onRequestPost = async ({request}: PagesContext) => {
         item.checks.push({id:"description-length",status:!description?"error":description.length<70||description.length>160?"warning":"pass",label:"Meta description length",detail:`Description contains ${description.length} characters (recommended: about 70–160).`});
         item.checks.push({id:"h1",status:h1s.length===0?"error":h1s.length>1?"warning":"pass",label:"H1 heading",detail:h1s.length===0?"No H1 heading found.":`${h1s.length} H1 heading(s) found.`});
         item.checks.push({id:"h2",status:h2s.length===0?"warning":"pass",label:"H2 headings",detail:`${h2s.length} H2 heading(s) found.`});
-        item.checks.push({id:"canonical",status:!canonicalHref?"warning":"pass",label:"Canonical URL",detail:canonicalHref?`Canonical URL: ${item.canonical}`:"No canonical link tag found."});
+        item.checks.push({id:"canonical",status:!canonicalHref?"warning":new URL(item.canonical).origin!==origin?"warning":"pass",label:"Canonical URL",detail:!canonicalHref?"No canonical link tag found.":new URL(item.canonical).origin!==origin?`Canonical points to a different origin: ${item.canonical}`:`Canonical URL: ${item.canonical}`});
+        item.checks.push({id:"indexability",status:noindex?"warning":"pass",label:"Indexability directives",detail:noindex?`A noindex directive was found. Meta robots: ${robotsMeta || "none"}; Googlebot: ${googlebotMeta || "none"}; X-Robots-Tag: ${xRobotsTag || "none"}`:"No noindex directive detected in meta robots or X-Robots-Tag."});
         item.checks.push({id:"image-alt",status:missingAlt>0?"warning":"pass",label:"Image ALT attributes",detail:`${missingAlt} of ${images.length} images have a missing or empty ALT attribute.`});
         item.checks.push({id:"https",status:finalUrl.protocol==="https:"?"pass":"warning",label:"HTTPS",detail:finalUrl.protocol==="https:"?"Page uses HTTPS.":"Page uses HTTP."});
         pages.push(item);
@@ -211,6 +219,60 @@ export const onRequestPost = async ({request}: PagesContext) => {
         if (!temporary) brokenLinks.push({url:currentString,status:0});
       }
     }
+    const robotsUrl = new URL("/robots.txt", start);
+    let robotsText = "";
+    let robotsStatus = 0;
+    try {
+      const {response} = await getPage(robotsUrl, origin);
+      robotsStatus = response.status;
+      if (response.ok) robotsText = (await readHtml(response)).slice(0, 250_000);
+    } catch {}
+    const sitemapCandidates = new Set<string>([new URL("/sitemap.xml", start).toString()]);
+    for (const match of robotsText.matchAll(/^\s*Sitemap:\s*(\S+)/gim)) {
+      try {
+        const sitemap = validateUrl(new URL(match[1], start).toString());
+        if (sitemap.origin === origin) sitemapCandidates.add(sitemap.toString());
+      } catch {}
+    }
+    const sitemapEntries:string[] = [];
+    const sitemapSeen = new Set<string>();
+    const sitemapErrors:string[] = [];
+    const sitemapQueue = [...sitemapCandidates];
+    while (sitemapQueue.length && sitemapSeen.size < 10 && sitemapEntries.length < MAX_SITEMAP_URLS) {
+      const sitemapUrl = sitemapQueue.shift()!;
+      if (sitemapSeen.has(sitemapUrl)) continue;
+      sitemapSeen.add(sitemapUrl);
+      try {
+        const {response} = await getPage(validateUrl(sitemapUrl), origin);
+        if (!response.ok) { sitemapErrors.push(`${sitemapUrl} returned HTTP ${response.status}`); continue; }
+        const xml = (await readHtml(response)).slice(0, 2_000_000);
+        const locs = [...xml.matchAll(/<loc>\s*([\s\S]*?)\s*<\/loc>/gi)].map((m:any)=>decode(m[1].trim()));
+        const isIndex = /<sitemapindex\b/i.test(xml);
+        for (const loc of locs) {
+          try {
+            const parsed = validateUrl(new URL(loc, sitemapUrl).toString());
+            if (parsed.origin !== origin) continue;
+            parsed.hash = ""; parsed.search = "";
+            if (isIndex) { if (!sitemapSeen.has(parsed.toString()) && sitemapQueue.length < 10) sitemapQueue.push(parsed.toString()); }
+            else if (sitemapEntries.length < MAX_SITEMAP_URLS) sitemapEntries.push(parsed.toString());
+          } catch {}
+        }
+      } catch (error) {
+        sitemapErrors.push(`${sitemapUrl}: ${error instanceof Error ? error.message : "fetch failed"}`);
+      }
+    }
+    const sitemapSet = new Set(sitemapEntries);
+    const crawledSet = new Set(pages.map((page:any)=>page.url));
+    const missingFromSitemap = pages.filter((page:any)=>page.status>=200 && page.status<400 && !sitemapSet.has(page.url)).map((page:any)=>({url:page.url,title:page.title || page.url}));
+    const sitemapNotCrawled = [...sitemapSet].filter(url=>!crawledSet.has(url)).slice(0,100).map(url=>({url}));
+    const indexability = {
+      robotsTxt:{url:robotsUrl.toString(),status:robotsStatus,found:robotsStatus>=200 && robotsStatus<300,sitemapDirectives:sitemapCandidates.size-1},
+      sitemap:{found:sitemapEntries.length>0,urlCount:sitemapEntries.length,filesChecked:sitemapSeen.size,errors:sitemapErrors},
+      crawledPagesMissingFromSitemap:missingFromSitemap,
+      sitemapUrlsNotCrawled:sitemapNotCrawled,
+      pagesWithNoindex:pages.filter((page:any)=>page.robots?.noindex).map((page:any)=>({url:page.url,robots:page.robots})),
+      pagesWithNofollow:pages.filter((page:any)=>page.robots?.nofollow).map((page:any)=>({url:page.url,robots:page.robots}))
+    };
     const titleGroups = new Map<string, any[]>();
     const descriptionGroups = new Map<string, any[]>();
     for (const page of pages) {
@@ -268,7 +330,7 @@ export const onRequestPost = async ({request}: PagesContext) => {
       brokenPages:brokenLinks.length,
       totalChecks:allChecks.length
     };
-    return Response.json({url:origin,scannedAt:new Date().toISOString(),limit,summary,pages,brokenLinks,linkAnalysis,hasMore:queue.length>0,note:"Crawls same-origin HTML links only. Maximum 50 pages per run. This is a technical audit, not a ranking prediction."},{headers:{"Cache-Control":"no-store"}});
+    return Response.json({url:origin,scannedAt:new Date().toISOString(),limit,summary,pages,brokenLinks,linkAnalysis,indexability,hasMore:queue.length>0,note:"Crawls same-origin HTML links only. Maximum 50 pages per run. This is a technical audit, not a ranking prediction."},{headers:{"Cache-Control":"no-store"}});
   } catch(e) {
     return Response.json({error:e instanceof Error?e.message:"Crawler failed."},{status:400});
   }
