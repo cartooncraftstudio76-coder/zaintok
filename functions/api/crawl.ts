@@ -106,26 +106,25 @@ async function getAuditResource(start: URL, origin: string) {
     validateUrl(current.toString());
     if (current.origin !== origin) throw new Error("Audit resource redirect left the website origin.");
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 3500);
-    let response: Response;
+    const timer = setTimeout(() => controller.abort(), 2500);
     try {
-      response = await fetch(current.toString(), {
+      const response = await fetch(current.toString(), {
         redirect: "manual",
         signal: controller.signal,
         headers: { "User-Agent": "ZaintokCrawler/0.3", "Accept": "text/plain,application/xml,text/xml,*/*;q=0.3" }
       });
+      if ([301,302,303,307,308].includes(response.status)) {
+        const location = response.headers.get("location");
+        if (!location || hop === 3) return {response,text:""};
+        current = validateUrl(new URL(location,current).toString());
+        continue;
+      }
+      if (!response.ok) return {response,text:""};
+      const text = await response.text();
+      return {response,text:text.slice(0,2_000_000)};
     } finally {
       clearTimeout(timer);
     }
-    if ([301,302,303,307,308].includes(response.status)) {
-      const location = response.headers.get("location");
-      if (!location || hop === 3) return {response,text:""};
-      current = validateUrl(new URL(location,current).toString());
-      continue;
-    }
-    if (!response.ok) return {response,text:""};
-    const text = await response.text();
-    return {response,text:text.slice(0,2_000_000)};
   }
   throw new Error("Too many audit-resource redirects.");
 }
@@ -269,7 +268,7 @@ export const onRequestPost = async ({request}: PagesContext) => {
     const sitemapSeen = new Set<string>();
     const sitemapErrors:string[] = [];
     const sitemapQueue = [...sitemapCandidates];
-    while (sitemapQueue.length && sitemapSeen.size < 10 && sitemapEntries.length < MAX_SITEMAP_URLS) {
+    while (sitemapQueue.length && sitemapSeen.size < 4 && sitemapEntries.length < MAX_SITEMAP_URLS) {
       const sitemapUrl = sitemapQueue.shift()!;
       if (sitemapSeen.has(sitemapUrl)) continue;
       sitemapSeen.add(sitemapUrl);
@@ -285,7 +284,7 @@ export const onRequestPost = async ({request}: PagesContext) => {
             if (parsed.origin !== origin) continue;
             parsed.hash = ""; parsed.search = "";
             if (parsed.pathname.length > 1 && parsed.pathname.endsWith("/")) parsed.pathname = parsed.pathname.slice(0,-1);
-            if (isIndex) { if (!sitemapSeen.has(parsed.toString()) && sitemapQueue.length < 10) sitemapQueue.push(parsed.toString()); }
+            if (isIndex) { if (!sitemapSeen.has(parsed.toString()) && sitemapQueue.length < 4) sitemapQueue.push(parsed.toString()); }
             else if (sitemapEntries.length < MAX_SITEMAP_URLS) sitemapEntries.push(parsed.toString());
           } catch {}
         }
