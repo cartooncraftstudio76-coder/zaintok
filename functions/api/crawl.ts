@@ -194,7 +194,7 @@ export const onRequestPost = async ({request}: PagesContext) => {
         item.h2Count = h2s.length;
         item.internalLinks = links.length;
         item.linkUrls = links;
-        item.canonical = canonicalHref ? new URL(canonicalHref, finalUrl).toString() : "";
+        try { item.canonical = canonicalHref ? new URL(canonicalHref, finalUrl).toString() : ""; } catch { item.canonical = ""; }
         item.robots = {meta:robotsMeta,googlebot:googlebotMeta,xRobotsTag,noindex,nofollow};
         item.imageCount = images.length;
         item.imagesMissingAlt = missingAlt;
@@ -253,6 +253,7 @@ export const onRequestPost = async ({request}: PagesContext) => {
             const parsed = validateUrl(new URL(loc, sitemapUrl).toString());
             if (parsed.origin !== origin) continue;
             parsed.hash = ""; parsed.search = "";
+            if (parsed.pathname.length > 1 && parsed.pathname.endsWith("/")) parsed.pathname = parsed.pathname.slice(0,-1);
             if (isIndex) { if (!sitemapSeen.has(parsed.toString()) && sitemapQueue.length < 10) sitemapQueue.push(parsed.toString()); }
             else if (sitemapEntries.length < MAX_SITEMAP_URLS) sitemapEntries.push(parsed.toString());
           } catch {}
@@ -271,8 +272,29 @@ export const onRequestPost = async ({request}: PagesContext) => {
       crawledPagesMissingFromSitemap:missingFromSitemap,
       sitemapUrlsNotCrawled:sitemapNotCrawled,
       pagesWithNoindex:pages.filter((page:any)=>page.robots?.noindex).map((page:any)=>({url:page.url,robots:page.robots})),
-      pagesWithNofollow:pages.filter((page:any)=>page.robots?.nofollow).map((page:any)=>({url:page.url,robots:page.robots}))
+      pagesWithNofollow:pages.filter((page:any)=>page.robots?.nofollow).map((page:any)=>({url:page.url,robots:page.robots})),
+      canonicalIssues
     };
+    const crawledUrlSet = new Set(pages.map((page:any)=>page.url));
+    const canonicalIssues:any[] = [];
+    for (const page of pages) {
+      if (!page.canonical) continue;
+      let canonicalUrl = "";
+      try {
+        const parsed = validateUrl(page.canonical);
+        parsed.hash = "";
+        if (parsed.pathname.length > 1 && parsed.pathname.endsWith("/")) parsed.pathname = parsed.pathname.slice(0,-1);
+        canonicalUrl = parsed.toString();
+      } catch {}
+      if (!canonicalUrl) {
+        page.checks.push({id:"canonical-invalid",status:"warning",label:"Canonical URL validity",detail:"The canonical href is not a valid public HTTP/HTTPS URL."});
+        canonicalIssues.push({url:page.url,canonical:page.canonical,issue:"Invalid canonical URL"});
+      } else if (new URL(canonicalUrl).origin !== origin) {
+        canonicalIssues.push({url:page.url,canonical:canonicalUrl,issue:"Cross-origin canonical"});
+      } else if (canonicalUrl !== page.url) {
+        canonicalIssues.push({url:page.url,canonical:canonicalUrl,issue:crawledUrlSet.has(canonicalUrl)?"Canonical points to another crawled page":"Canonical target was not crawled"});
+      }
+    }
     const titleGroups = new Map<string, any[]>();
     const descriptionGroups = new Map<string, any[]>();
     for (const page of pages) {
