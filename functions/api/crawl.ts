@@ -219,12 +219,43 @@ export const onRequestPost = async ({request}: PagesContext) => {
     }
     for (const group of titleGroups.values()) if (group.length > 1) for (const page of group) page.checks.push({id:"duplicate-title",status:"warning",label:"Duplicate SEO title",detail:`This title is shared by ${group.length} crawled pages.`});
     for (const group of descriptionGroups.values()) if (group.length > 1) for (const page of group) page.checks.push({id:"duplicate-description",status:"warning",label:"Duplicate meta description",detail:`This description is shared by ${group.length} crawled pages.`});
-    const statusByUrl = new Map(pages.map(page=>[page.url,page.status]));
+    const statusByUrl = new Map<string, number>();
     for (const page of pages) {
-      const broken = (page.linkUrls||[]).filter((link:string)=>statusByUrl.has(link) && (statusByUrl.get(link) as number) >= 400);
+      statusByUrl.set(page.url, page.status);
+      if (page.requestedUrl) statusByUrl.set(page.requestedUrl, page.status);
+    }
+    const inboundCounts = new Map<string, number>();
+    const linkAnalysisPages = pages.map((page:any) => {
+      const links:string[] = page.linkUrls || [];
+      const broken = links.filter((link:string) => statusByUrl.has(link) && (statusByUrl.get(link) as number) >= 400);
+      const unresolved = links.filter((link:string) => !statusByUrl.has(link));
+      for (const link of links) {
+        if (statusByUrl.has(link) && (statusByUrl.get(link) as number) < 400) inboundCounts.set(link, (inboundCounts.get(link) || 0) + 1);
+      }
+      page.outboundInternalLinks = links.length;
+      page.brokenInternalLinks = broken.length;
+      page.unresolvedInternalLinks = unresolved.length;
       if (broken.length) page.checks.push({id:"broken-internal",status:"error",label:"Broken internal links",detail:`${broken.length} linked internal page(s) returned an HTTP error.`});
+      return {url:page.url,title:page.title || page.url,outbound:links.length,broken:broken.length,unresolved:unresolved.length};
+    });
+    for (const page of pages) {
+      page.inboundInternalLinks = inboundCounts.get(page.url) || inboundCounts.get(page.requestedUrl) || 0;
       delete page.linkUrls;
     }
+    const homepage = pages.find((page:any) => {
+      try { return new URL(page.url).pathname === "/"; } catch { return false; }
+    }) || pages[0];
+    const orphanPages = pages.filter((page:any) => page !== homepage && page.status >= 200 && page.status < 400 && (page.inboundInternalLinks || 0) === 0);
+    const pagesWithoutOutgoing = pages.filter((page:any) => page.status >= 200 && page.status < 400 && (page.outboundInternalLinks || 0) === 0);
+    const linkAnalysis = {
+      totalInternalLinks:linkAnalysisPages.reduce((sum:any,page:any)=>sum+page.outbound,0),
+      uniqueTargets:new Set(linkAnalysisPages.flatMap((page:any)=> (page.outbound ? pages.find((p:any)=>p.url===page.url)?.linkUrls || [] : []))).size,
+      confirmedBrokenLinks:linkAnalysisPages.reduce((sum:any,page:any)=>sum+page.broken,0),
+      unresolvedLinks:linkAnalysisPages.reduce((sum:any,page:any)=>sum+page.unresolved,0),
+      orphanPages:orphanPages.map((page:any)=>({url:page.url,title:page.title || page.url,inbound:0})),
+      pagesWithoutOutgoing:pagesWithoutOutgoing.map((page:any)=>({url:page.url,title:page.title || page.url})),
+      topLinkedPages:pages.map((page:any)=>({url:page.url,title:page.title || page.url,inbound:page.inboundInternalLinks || 0})).filter((page:any)=>page.inbound>0).sort((a:any,b:any)=>b.inbound-a.inbound).slice(0,5)
+    };
     const allChecks = pages.flatMap(p=>p.checks || []);
     const summary = {
       pagesCrawled:pages.length,
@@ -235,7 +266,7 @@ export const onRequestPost = async ({request}: PagesContext) => {
       brokenPages:brokenLinks.length,
       totalChecks:allChecks.length
     };
-    return Response.json({url:origin,scannedAt:new Date().toISOString(),limit,summary,pages,brokenLinks,hasMore:queue.length>0,note:"Crawls same-origin HTML links only. Maximum 50 pages per run. This is a technical audit, not a ranking prediction."},{headers:{"Cache-Control":"no-store"}});
+    return Response.json({url:origin,scannedAt:new Date().toISOString(),limit,summary,pages,brokenLinks,linkAnalysis,hasMore:queue.length>0,note:"Crawls same-origin HTML links only. Maximum 50 pages per run. This is a technical audit, not a ranking prediction."},{headers:{"Cache-Control":"no-store"}});
   } catch(e) {
     return Response.json({error:e instanceof Error?e.message:"Crawler failed."},{status:400});
   }
