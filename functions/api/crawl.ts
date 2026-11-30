@@ -100,6 +100,35 @@ function extractLinks(html: string, base: URL, origin: string): string[] {
   }
   return [...found];
 }
+async function getAuditResource(start: URL, origin: string) {
+  let current = new URL(start);
+  for (let hop = 0; hop <= 3; hop++) {
+    validateUrl(current.toString());
+    if (current.origin !== origin) throw new Error("Audit resource redirect left the website origin.");
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 3500);
+    let response: Response;
+    try {
+      response = await fetch(current.toString(), {
+        redirect: "manual",
+        signal: controller.signal,
+        headers: { "User-Agent": "ZaintokCrawler/0.3", "Accept": "text/plain,application/xml,text/xml,*/*;q=0.3" }
+      });
+    } finally {
+      clearTimeout(timer);
+    }
+    if ([301,302,303,307,308].includes(response.status)) {
+      const location = response.headers.get("location");
+      if (!location || hop === 3) return {response,text:""};
+      current = validateUrl(new URL(location,current).toString());
+      continue;
+    }
+    if (!response.ok) return {response,text:""};
+    const text = await response.text();
+    return {response,text:text.slice(0,2_000_000)};
+  }
+  throw new Error("Too many audit-resource redirects.");
+}
 async function readHtml(response: Response) {
   const reader = response.body?.getReader();
   if (!reader) return "";
@@ -225,9 +254,9 @@ export const onRequestPost = async ({request}: PagesContext) => {
     let robotsText = "";
     let robotsStatus = 0;
     try {
-      const {response} = await getPage(robotsUrl, origin);
+      const {response,text} = await getAuditResource(robotsUrl, origin);
       robotsStatus = response.status;
-      if (response.ok) robotsText = (await readHtml(response)).slice(0, 250_000);
+      if (response.ok) robotsText = text.slice(0, 250_000);
     } catch {}
     const sitemapCandidates = new Set<string>([new URL("/sitemap.xml", start).toString()]);
     for (const match of robotsText.matchAll(/^\s*Sitemap:\s*(\S+)/gim)) {
@@ -245,9 +274,9 @@ export const onRequestPost = async ({request}: PagesContext) => {
       if (sitemapSeen.has(sitemapUrl)) continue;
       sitemapSeen.add(sitemapUrl);
       try {
-        const {response} = await getPage(validateUrl(sitemapUrl), origin);
+        const {response,text} = await getAuditResource(validateUrl(sitemapUrl), origin);
         if (!response.ok) { sitemapErrors.push(`${sitemapUrl} returned HTTP ${response.status}`); continue; }
-        const xml = (await readHtml(response)).slice(0, 2_000_000);
+        const xml = text;
         const locs = [...xml.matchAll(/<loc>\s*([\s\S]*?)\s*<\/loc>/gi)].map((m:any)=>decode(m[1].trim()));
         const isIndex = /<sitemapindex\b/i.test(xml);
         for (const loc of locs) {
