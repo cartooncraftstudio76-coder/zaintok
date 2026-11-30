@@ -225,11 +225,13 @@ export const onRequestPost = async ({request}: PagesContext) => {
       if (page.requestedUrl) statusByUrl.set(page.requestedUrl, page.status);
     }
     const inboundCounts = new Map<string, number>();
+    const uniqueInternalTargets = new Set<string>();
     const linkAnalysisPages = pages.map((page:any) => {
       const links:string[] = page.linkUrls || [];
       const broken = links.filter((link:string) => statusByUrl.has(link) && (statusByUrl.get(link) as number) >= 400);
       const unresolved = links.filter((link:string) => !statusByUrl.has(link));
       for (const link of links) {
+        uniqueInternalTargets.add(link);
         if (statusByUrl.has(link) && (statusByUrl.get(link) as number) < 400) inboundCounts.set(link, (inboundCounts.get(link) || 0) + 1);
       }
       page.outboundInternalLinks = links.length;
@@ -249,7 +251,7 @@ export const onRequestPost = async ({request}: PagesContext) => {
     const pagesWithoutOutgoing = pages.filter((page:any) => page.status >= 200 && page.status < 400 && (page.outboundInternalLinks || 0) === 0);
     const linkAnalysis = {
       totalInternalLinks:linkAnalysisPages.reduce((sum:any,page:any)=>sum+page.outbound,0),
-      uniqueTargets:new Set(linkAnalysisPages.flatMap((page:any)=> (page.outbound ? pages.find((p:any)=>p.url===page.url)?.linkUrls || [] : []))).size,
+      uniqueTargets:uniqueInternalTargets.size,
       confirmedBrokenLinks:linkAnalysisPages.reduce((sum:any,page:any)=>sum+page.broken,0),
       unresolvedLinks:linkAnalysisPages.reduce((sum:any,page:any)=>sum+page.unresolved,0),
       orphanPages:orphanPages.map((page:any)=>({url:page.url,title:page.title || page.url,inbound:0})),
