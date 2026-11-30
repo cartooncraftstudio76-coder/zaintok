@@ -204,7 +204,9 @@ export const onRequestPost = async ({request}: PagesContext) => {
         item.checks.push({id:"description-length",status:!description?"error":description.length<70||description.length>160?"warning":"pass",label:"Meta description length",detail:`Description contains ${description.length} characters (recommended: about 70–160).`});
         item.checks.push({id:"h1",status:h1s.length===0?"error":h1s.length>1?"warning":"pass",label:"H1 heading",detail:h1s.length===0?"No H1 heading found.":`${h1s.length} H1 heading(s) found.`});
         item.checks.push({id:"h2",status:h2s.length===0?"warning":"pass",label:"H2 headings",detail:`${h2s.length} H2 heading(s) found.`});
-        item.checks.push({id:"canonical",status:!canonicalHref?"warning":new URL(item.canonical).origin!==origin?"warning":"pass",label:"Canonical URL",detail:!canonicalHref?"No canonical link tag found.":new URL(item.canonical).origin!==origin?`Canonical points to a different origin: ${item.canonical}`:`Canonical URL: ${item.canonical}`});
+        let canonicalOrigin = "";
+        try { if (item.canonical) canonicalOrigin = new URL(item.canonical).origin; } catch {}
+        item.checks.push({id:"canonical",status:!canonicalHref || !item.canonical || !canonicalOrigin || canonicalOrigin!==origin?"warning":"pass",label:"Canonical URL",detail:!canonicalHref?"No canonical link tag found.":!item.canonical || !canonicalOrigin?"Canonical href is invalid.":canonicalOrigin!==origin?`Canonical points to a different origin: ${item.canonical}`:`Canonical URL: ${item.canonical}`});
         item.checks.push({id:"indexability",status:noindex?"warning":"pass",label:"Indexability directives",detail:noindex?`A noindex directive was found. Meta robots: ${robotsMeta || "none"}; Googlebot: ${googlebotMeta || "none"}; X-Robots-Tag: ${xRobotsTag || "none"}`:"No noindex directive detected in meta robots or X-Robots-Tag."});
         item.checks.push({id:"image-alt",status:missingAlt>0?"warning":"pass",label:"Image ALT attributes",detail:`${missingAlt} of ${images.length} images have a missing or empty ALT attribute.`});
         item.checks.push({id:"https",status:finalUrl.protocol==="https:"?"pass":"warning",label:"HTTPS",detail:finalUrl.protocol==="https:"?"Page uses HTTPS.":"Page uses HTTP."});
@@ -262,19 +264,6 @@ export const onRequestPost = async ({request}: PagesContext) => {
         sitemapErrors.push(`${sitemapUrl}: ${error instanceof Error ? error.message : "fetch failed"}`);
       }
     }
-    const sitemapSet = new Set(sitemapEntries);
-    const crawledSet = new Set(pages.map((page:any)=>page.url));
-    const missingFromSitemap = pages.filter((page:any)=>page.status>=200 && page.status<400 && !sitemapSet.has(page.url)).map((page:any)=>({url:page.url,title:page.title || page.url}));
-    const sitemapNotCrawled = [...sitemapSet].filter(url=>!crawledSet.has(url)).slice(0,100).map(url=>({url}));
-    const indexability = {
-      robotsTxt:{url:robotsUrl.toString(),status:robotsStatus,found:robotsStatus>=200 && robotsStatus<300,sitemapDirectives:sitemapCandidates.size-1},
-      sitemap:{found:sitemapEntries.length>0,urlCount:sitemapEntries.length,filesChecked:sitemapSeen.size,errors:sitemapErrors},
-      crawledPagesMissingFromSitemap:missingFromSitemap,
-      sitemapUrlsNotCrawled:sitemapNotCrawled,
-      pagesWithNoindex:pages.filter((page:any)=>page.robots?.noindex).map((page:any)=>({url:page.url,robots:page.robots})),
-      pagesWithNofollow:pages.filter((page:any)=>page.robots?.nofollow).map((page:any)=>({url:page.url,robots:page.robots})),
-      canonicalIssues
-    };
     const crawledUrlSet = new Set(pages.map((page:any)=>page.url));
     const canonicalIssues:any[] = [];
     for (const page of pages) {
@@ -295,6 +284,19 @@ export const onRequestPost = async ({request}: PagesContext) => {
         canonicalIssues.push({url:page.url,canonical:canonicalUrl,issue:crawledUrlSet.has(canonicalUrl)?"Canonical points to another crawled page":"Canonical target was not crawled"});
       }
     }
+    const sitemapSet = new Set(sitemapEntries);
+    const crawledSet = new Set(pages.map((page:any)=>page.url));
+    const missingFromSitemap = pages.filter((page:any)=>page.status>=200 && page.status<400 && !sitemapSet.has(page.url)).map((page:any)=>({url:page.url,title:page.title || page.url}));
+    const sitemapNotCrawled = [...sitemapSet].filter(url=>!crawledSet.has(url)).slice(0,100).map(url=>({url}));
+    const indexability = {
+      robotsTxt:{url:robotsUrl.toString(),status:robotsStatus,found:robotsStatus>=200 && robotsStatus<300,sitemapDirectives:sitemapCandidates.size-1},
+      sitemap:{found:sitemapEntries.length>0,urlCount:sitemapEntries.length,filesChecked:sitemapSeen.size,errors:sitemapErrors},
+      crawledPagesMissingFromSitemap:missingFromSitemap,
+      sitemapUrlsNotCrawled:sitemapNotCrawled,
+      pagesWithNoindex:pages.filter((page:any)=>page.robots?.noindex).map((page:any)=>({url:page.url,robots:page.robots})),
+      pagesWithNofollow:pages.filter((page:any)=>page.robots?.nofollow).map((page:any)=>({url:page.url,robots:page.robots})),
+      canonicalIssues
+    };
     const titleGroups = new Map<string, any[]>();
     const descriptionGroups = new Map<string, any[]>();
     for (const page of pages) {
