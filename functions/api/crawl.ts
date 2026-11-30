@@ -54,7 +54,7 @@ async function getPage(start: URL, origin: string) {
       if (response && !RETRYABLE_STATUS.has(response.status)) break;
       if (attempt < MAX_FETCH_ATTEMPTS) {
         const retryAfter = response?.headers.get("retry-after");
-        const retrySeconds = retryAfter && /^\\d+$/.test(retryAfter) ? Number(retryAfter) : 0;
+        const retrySeconds = retryAfter && /^\d+$/.test(retryAfter) ? Number(retryAfter) : 0;
         const delay = Math.min(2000, retrySeconds * 1000 || attempt * 700);
         await new Promise(resolve => setTimeout(resolve, delay));
       }
