@@ -138,7 +138,7 @@ export const onRequestPost = async ({request}: PagesContext) => {
       if (pageUrl.origin !== origin) continue;
 
       try {
-        const {response, finalUrl} = await getPage(pageUrl, origin);
+        const {response, finalUrl, attempts} = await getPage(pageUrl, origin);
         // Normalize the redirect destination the same way discovered links are normalized.
         // This prevents .html aliases, query variants, and trailing-slash variants being recrawled.
         const normalizedFinalUrl = new URL(finalUrl.toString());
@@ -156,13 +156,13 @@ export const onRequestPost = async ({request}: PagesContext) => {
         if (!response.ok) {
           const transient = [408, 425, 429, 500, 502, 503, 504].includes(response.status);
           const detail = response.status === 503
-            ? "The server returned 503 Service Unavailable after 3 attempts. This is a temporary fetch/availability signal, not a confirmed on-page SEO issue."
+            ? "The server returned 503 Service Unavailable after ${attempts} attempt(s). This is a temporary fetch/availability signal, not a confirmed on-page SEO issue."
             : response.status === 429
-              ? "The website rate-limited the crawler (HTTP 429) after 3 attempts. Reduce crawl frequency and retry later."
+              ? "The website rate-limited the crawler (HTTP 429) after ${attempts} attempt(s). Reduce crawl frequency and retry later."
               : response.status === 403
                 ? "The website or its security layer denied the crawler request (HTTP 403). Check bot/firewall rules; this does not prove the page is broken."
-                : `Server returned HTTP ${response.status} after up to 3 attempts.`;
-          item.checks.push({id:transient ? "fetch-transient" : "http",status:transient || response.status === 403 ? "warning" : "error",label:transient ? "Temporary fetch failure" : "HTTP status",detail,attempts:3,classification:transient ? "temporary" : response.status === 403 ? "access-blocked" : "permanent-response"});
+                : `Server returned HTTP ${response.status} after ${attempts} attempt(s).`;
+          item.checks.push({id:transient ? "fetch-transient" : "http",status:transient || response.status === 403 ? "warning" : "error",label:transient ? "Temporary fetch failure" : "HTTP status",detail,attempts,classification:transient ? "temporary" : response.status === 403 ? "access-blocked" : "permanent-response"});
           if (!transient && response.status !== 403) brokenLinks.push({url:currentString,status:response.status});
           pages.push(item);
           continue;
@@ -229,7 +229,7 @@ export const onRequestPost = async ({request}: PagesContext) => {
     const linkAnalysisPages = pages.map((page:any) => {
       const links:string[] = page.linkUrls || [];
       const broken = links.filter((link:string) => statusByUrl.has(link) && (statusByUrl.get(link) as number) >= 400);
-      const unresolved = links.filter((link:string) => !statusByUrl.has(link));
+      const unresolved = links.filter((link:string) => !statusByUrl.has(link) || statusByUrl.get(link) === 0);
       for (const link of links) {
         uniqueInternalTargets.add(link);
         if (statusByUrl.has(link) && (statusByUrl.get(link) as number) < 400) inboundCounts.set(link, (inboundCounts.get(link) || 0) + 1);
