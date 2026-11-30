@@ -136,8 +136,12 @@ export const onRequestPost = async ({request}: PagesContext) => {
 
       try {
         const {response, finalUrl} = await getPage(pageUrl, origin);
+        // Treat the requested URL and its same-origin redirect destination as one page.
+        // This prevents Cloudflare Pages .html -> extensionless redirects being counted twice.
+        const resolvedUrl = finalUrl.toString();
+        visited.add(resolvedUrl);
         const type = response.headers.get("content-type") || "";
-        const item: any = {url:currentString, finalUrl:finalUrl.toString(), status:response.status, title:"", description:"", h1Count:0, h2Count:0, internalLinks:0, checks:[], linkUrls:[]};
+        const item: any = {url:resolvedUrl, requestedUrl:currentString, finalUrl:resolvedUrl, status:response.status, title:"", description:"", h1Count:0, h2Count:0, internalLinks:0, checks:[], linkUrls:[]};
         if (!response.ok) {
           const transient = [408, 425, 429, 500, 502, 503, 504].includes(response.status);
           const detail = response.status === 503
