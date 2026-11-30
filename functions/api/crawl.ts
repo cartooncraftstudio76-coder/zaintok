@@ -141,7 +141,7 @@ export const onRequestPost = async ({request}: PagesContext) => {
         const normalizedFinalUrl = new URL(finalUrl.toString());
         normalizedFinalUrl.hash = "";
         normalizedFinalUrl.search = "";
-        if (normalizedFinalUrl.pathname.length > 1) normalizedFinalUrl.pathname = normalizedFinalUrl.pathname.replace(/\\/$/, "");
+        if (normalizedFinalUrl.pathname.length > 1 && normalizedFinalUrl.pathname.endsWith("/")) normalizedFinalUrl.pathname = normalizedFinalUrl.pathname.slice(0, -1);
         const resolvedUrl = normalizedFinalUrl.toString();
         visited.add(resolvedUrl);
         const type = response.headers.get("content-type") || "";
