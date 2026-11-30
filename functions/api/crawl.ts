@@ -156,9 +156,9 @@ export const onRequestPost = async ({request}: PagesContext) => {
         if (!response.ok) {
           const transient = [408, 425, 429, 500, 502, 503, 504].includes(response.status);
           const detail = response.status === 503
-            ? "The server returned 503 Service Unavailable after ${attempts} attempt(s). This is a temporary fetch/availability signal, not a confirmed on-page SEO issue."
+            ? `The server returned 503 Service Unavailable after ${attempts} attempt(s). This is a temporary fetch/availability signal, not a confirmed on-page SEO issue.`
             : response.status === 429
-              ? "The website rate-limited the crawler (HTTP 429) after ${attempts} attempt(s). Reduce crawl frequency and retry later."
+              ? `The website rate-limited the crawler (HTTP 429) after ${attempts} attempt(s). Reduce crawl frequency and retry later.`
               : response.status === 403
                 ? "The website or its security layer denied the crawler request (HTTP 403). Check bot/firewall rules; this does not prove the page is broken."
                 : `Server returned HTTP ${response.status} after ${attempts} attempt(s).`;
