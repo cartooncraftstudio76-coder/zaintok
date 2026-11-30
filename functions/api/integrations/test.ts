@@ -74,8 +74,28 @@ export const onRequestPost = async ({ request, env }: Context) => {
       const response = await timedFetch(endpoint.toString(), {
         headers: { Authorization: `Basic ${auth}`, Accept: "application/json", "User-Agent": "Zaintok-Integration-Check/1.0" }
       });
-      if (!response.ok) return json({ ok: false, platform: "wordpress", message: response.status === 401 || response.status === 403 ? "WordPress rejected the credentials or the account lacks the required REST API access." : `WordPress returned HTTP ${response.status}.` }, 502);
-      const data = await response.json() as { name?: string; slug?: string };
+      const contentType = response.headers.get("content-type") || "unknown";
+      const responseText = await response.text();
+      let data: { name?: string; slug?: string; message?: string; code?: string } | null = null;
+      try { data = JSON.parse(responseText) as typeof data; } catch { /* Report a safe diagnostic instead of leaking a raw HTML page. */ }
+      if (!response.ok) {
+        return json({
+          ok: false,
+          platform: "wordpress",
+          message: response.status === 401 || response.status === 403
+            ? "WordPress rejected the credentials or the account lacks the required REST API access."
+            : `WordPress returned HTTP ${response.status}.`,
+          diagnostic: { status: response.status, contentType, finalUrl: response.url, responseFormat: data ? "json" : "non-json", serverMessage: data?.message || data?.code || undefined }
+        }, 502);
+      }
+      if (!data) {
+        return json({
+          ok: false,
+          platform: "wordpress",
+          message: "WordPress endpoint returned a non-JSON response. The hosting provider, firewall, or redirect may be serving an HTML page instead of the REST API.",
+          diagnostic: { status: response.status, contentType, finalUrl: response.url, responseFormat: "non-json" }
+        }, 502);
+      }
       return json({ ok: true, platform: "wordpress", message: "WordPress credentials verified. No content was changed.", account: data.name || data.slug || "Authenticated user" });
     } catch (error) {
       return json({ ok: false, platform: "wordpress", message: error instanceof Error ? error.message : "WordPress connection failed." }, 502);
