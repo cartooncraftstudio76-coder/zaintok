@@ -136,9 +136,13 @@ export const onRequestPost = async ({request}: PagesContext) => {
 
       try {
         const {response, finalUrl} = await getPage(pageUrl, origin);
-        // Treat the requested URL and its same-origin redirect destination as one page.
-        // This prevents Cloudflare Pages .html -> extensionless redirects being counted twice.
-        const resolvedUrl = finalUrl.toString();
+        // Normalize the redirect destination the same way discovered links are normalized.
+        // This prevents .html aliases, query variants, and trailing-slash variants being recrawled.
+        const normalizedFinalUrl = new URL(finalUrl.toString());
+        normalizedFinalUrl.hash = "";
+        normalizedFinalUrl.search = "";
+        if (normalizedFinalUrl.pathname.length > 1) normalizedFinalUrl.pathname = normalizedFinalUrl.pathname.replace(/\\/$/, "");
+        const resolvedUrl = normalizedFinalUrl.toString();
         visited.add(resolvedUrl);
         const type = response.headers.get("content-type") || "";
         const item: any = {url:resolvedUrl, requestedUrl:currentString, finalUrl:resolvedUrl, status:response.status, title:"", description:"", h1Count:0, h2Count:0, internalLinks:0, checks:[], linkUrls:[]};
