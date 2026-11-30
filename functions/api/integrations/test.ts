@@ -92,7 +92,7 @@ export const onRequestPost = async ({ request, env }: Context) => {
         return json({
           ok: false,
           platform: "wordpress",
-          message: "WordPress endpoint returned a non-JSON response. The hosting provider, firewall, or redirect may be serving an HTML page instead of the REST API.",
+          message: `WordPress returned a non-JSON response (upstream HTTP ${response.status}; content-type: ${contentType}; final URL: ${(() => { try { const u = new URL(response.url); return u.origin + u.pathname; } catch { return "unavailable"; } })()}). A hosting firewall, security page, or redirect may be intercepting the REST API request.`,
           diagnostic: { status: response.status, contentType, finalUrl: response.url, responseFormat: "non-json" }
         }, 502);
       }
