@@ -188,8 +188,11 @@ export default function App() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ url: normalized, maxPages: 50 })
       })
-      const data = await response.json()
-      if (!response.ok) throw new Error(data.error || 'The website crawl could not be completed.')
+      const raw = await response.text()
+      let data: any
+      try { data = JSON.parse(raw) } catch { data = { error: raw.slice(0, 300) || 'The crawl API returned an empty response.' } }
+      if (!response.ok) throw new Error(data.error || `Crawl API returned HTTP ${response.status}.`)
+      if (!data || !Array.isArray(data.pages)) throw new Error(data.error || `Crawl API returned an unexpected response (HTTP ${response.status}).`)
       setCrawlResult(data)
       setNotice('Full website crawl completed. Review page-level findings below.')
     } catch (error) {
