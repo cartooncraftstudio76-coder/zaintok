@@ -27,3 +27,17 @@ jobs:
           php-version: '8.2'
       - name: Lint WordPress repair bridge
         run: php -l wordpress-plugin/zaintok-safe-repair-bridge.php
+
+      - name: Package WordPress bridge plugin
+        run: |
+          mkdir -p dist
+          mkdir -p dist/zaintok-safe-repair-bridge
+          cp wordpress-plugin/zaintok-safe-repair-bridge.php dist/zaintok-safe-repair-bridge/
+          cd dist
+          zip -r zaintok-safe-repair-bridge.zip zaintok-safe-repair-bridge
+      - name: Upload WordPress plugin package
+        uses: actions/upload-artifact@v4
+        with:
+          name: zaintok-safe-repair-bridge
+          path: dist/zaintok-safe-repair-bridge.zip
+          if-no-files-found: error
