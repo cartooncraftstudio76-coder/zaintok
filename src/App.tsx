@@ -184,7 +184,11 @@ export default function App() {
   const [repairPreview, setRepairPreview] = useState<any>(null)
   const [repairBackupId, setRepairBackupId] = useState('')
   const [repairBusy, setRepairBusy] = useState(false)
-  async function runRepair(action: 'preview' | 'apply' | 'rollback') {\n    if (action === 'apply' && !repairPreview?.approval_token) {\n      setNotice('Prepare a fresh preview before applying this repair.');\n      return;\n    }
+  async function runRepair(action: 'preview' | 'apply' | 'rollback') {
+    if (action === 'apply' && !repairPreview?.approval_token) {
+      setNotice('Prepare a fresh preview before applying this repair.');
+      return;
+    }
     if (!integrationKey.trim()) {
       setNotice('Enter the private integration test key before preparing a repair.')
       return
