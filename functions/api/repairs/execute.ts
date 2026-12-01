@@ -23,6 +23,30 @@ function safeEqual(a: string, b: string) {
   for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
   return diff === 0;
 }
+function base64url(input: Uint8Array) {
+  let binary = "";
+  for (const byte of input) binary += String.fromCharCode(byte);
+  return btoa(binary).replace(/\\+/g, "-").replace(/\\//g, "_").replace(/=+$/g, "");
+}
+async function signApproval(env: Env, payload: Record<string, unknown>) {
+  if (!env.INTEGRATION_ADMIN_KEY) throw new Error("Approval signing key is not configured.");
+  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(env.INTEGRATION_ADMIN_KEY), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const body = base64url(new TextEncoder().encode(JSON.stringify(payload)));
+  const signature = new Uint8Array(await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(body)));
+  return body + "." + base64url(signature);
+}
+async function verifyApproval(env: Env, token: string, expected: Record<string, unknown>) {
+  const parts = token.split(".");
+  if (parts.length !== 2 || !env.INTEGRATION_ADMIN_KEY) return false;
+  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(env.INTEGRATION_ADMIN_KEY), { name: "HMAC", hash: "SHA-256" }, false, ["verify"]);
+  const decode = (value: string) => Uint8Array.from(atob(value.replace(/-/g, "+").replace(/_/g, "/") + "=".repeat((4 - value.length % 4) % 4)), c => c.charCodeAt(0));
+  try {
+    const data = JSON.parse(new TextDecoder().decode(decode(parts[0])));
+    if (typeof data.exp !== "number" || data.exp < Date.now()) return false;
+    for (const [key, value] of Object.entries(expected)) if (data[key] !== value) return false;
+    return await crypto.subtle.verify("HMAC", key, decode(parts[1]), new TextEncoder().encode(parts[0]));
+  } catch { return false; }
+}
 function escapeHtml(value: string) {
   return value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
 }
@@ -134,7 +158,7 @@ export const onRequestPost = async ({ request, env }: Context) => {
   const platform = body?.platform;
   const apply = body?.action === "apply";
   if (body?.action !== "preview" && body?.action !== "apply" && body?.action !== "rollback") return json({ error: "Action must be preview, apply or rollback." }, 400);
-  if ((apply || body?.action === "rollback") && body?.approved !== true) return json({ error: "Explicit approval is required before applying or rolling back a repair." }, 403);
+  if (body?.action === "rollback") return json({ error: "Rollback is temporarily disabled until a separate signed rollback-preview flow is available. No changes were made." }, 409);
   const title = cleanText(body?.title, 70);
   const description = cleanText(body?.description, 180);
   if (body?.action !== "rollback") {
@@ -142,17 +166,30 @@ export const onRequestPost = async ({ request, env }: Context) => {
     if (title.length < 10 || description.length < 50) return json({ error: "The proposed title or description is too short to be a useful SEO snippet." }, 400);
   }
   try {
+    const target = platform === "wordpress" ? cleanText(body?.url, 2048) : cleanText(body?.filePath, 500);
+    if (!target) return json({ error: platform === "wordpress" ? "A target WordPress page URL is required." : "A repository HTML file path is required." }, 400);
+    const approvalScope = { platform, target, title, description };
+    if (apply && !(await verifyApproval(env, cleanText(body?.approvalToken, 4000), approvalScope))) {
+      return json({ error: "This approval is missing, expired, or does not match the exact preview. Prepare a fresh preview before applying." }, 403);
+    }
     if (platform === "wordpress") {
-      if (typeof body?.url !== "string") return json({ error: "A target WordPress page URL is required." }, 400);
-      if (body?.action === "rollback") {
-        if (typeof body?.backupId !== "string" || !body.backupId) return json({ error: "A WordPress backup ID is required for rollback." }, 400);
-        return json(await wordpressRepair(env, body.url, "", "", "rollback", body.backupId));
+      if (body?.action === "preview") {
+        const preview = await wordpressRepair(env, target, title, description, "preview");
+        const approval_token = await signApproval(env, { ...approvalScope, exp: Date.now() + 5 * 60 * 1000 });
+        return json({ ...preview, approval_token, approval_expires_in_seconds: 300 });
       }
-      return json(await wordpressRepair(env, body.url, title, description, apply ? "apply" : "preview"));
+      return json(await wordpressRepair(env, target, title, description, "apply"));
     }
     if (platform === "cloudflare-pages") {
-      if (typeof body?.filePath !== "string") return json({ error: "A repository HTML file path is required." }, 400);
-      return json(await githubPagesRepair(env, body.filePath, title, description, apply));
+      if (body?.action === "preview") {
+        const preview = await githubPagesRepair(env, target, title, description, false);
+        const approval_token = await signApproval(env, { ...approvalScope, exp: Date.now() + 5 * 60 * 1000 });
+        return json({ ...preview, approval_token, approval_expires_in_seconds: 300 });
+      }
+      if (["main", "master", "production"].includes((env.GITHUB_BRANCH || "").toLowerCase())) {
+        return json({ error: "Direct repairs to a production branch are blocked. Configure a dedicated repair branch." }, 409);
+      }
+      return json(await githubPagesRepair(env, target, title, description, true));
     }
     return json({ error: "Platform must be wordpress or cloudflare-pages." }, 400);
   } catch (error) {
