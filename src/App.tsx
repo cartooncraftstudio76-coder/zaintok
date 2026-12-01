@@ -176,6 +176,48 @@ export default function App() {
   const [integrationKey, setIntegrationKey] = useState('')
   const [integrationTesting, setIntegrationTesting] = useState('')
   const [integrationResult, setIntegrationResult] = useState<Record<string, any>>({})
+  const [repairPlatform, setRepairPlatform] = useState('cloudflare-pages')
+  const [repairFilePath, setRepairFilePath] = useState('index.html')
+  const [selectedRepairUrl, setSelectedRepairUrl] = useState('')
+  const [repairTitle, setRepairTitle] = useState('')
+  const [repairDescription, setRepairDescription] = useState('')
+  const [repairPreview, setRepairPreview] = useState<any>(null)
+  const [repairBusy, setRepairBusy] = useState(false)
+  async function runRepair(action: 'preview' | 'apply') {
+    if (!integrationKey.trim()) {
+      setNotice('Enter the private integration test key before preparing a repair.')
+      return
+    }
+    if (!repairTitle.trim() || !repairDescription.trim()) {
+      setNotice('Enter both the proposed SEO title and meta description.')
+      return
+    }
+    setRepairBusy(true)
+    try {
+      const payload:any = {
+        action,
+        platform: repairPlatform,
+        title: repairTitle,
+        description: repairDescription,
+        approved: action === 'apply'
+      }
+      if (repairPlatform === 'wordpress') payload.url = selectedRepairUrl
+      else payload.filePath = repairFilePath
+      const response = await fetch('/api/repairs/execute', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Zaintok-Admin-Key': integrationKey },
+        body: JSON.stringify(payload)
+      })
+      const data = await response.json()
+      if (!response.ok) throw new Error(data.error || `Repair request failed (HTTP ${response.status}).`)
+      setRepairPreview(data)
+      setNotice(action === 'preview' ? 'Repair preview prepared. No website content was changed.' : (data.verified ? 'Repair applied and verified.' : 'Repair request completed; verification needs review.'))
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : 'Repair request failed.')
+    } finally {
+      setRepairBusy(false)
+    }
+  }
   async function testIntegration(platform: 'wordpress' | 'github' | 'cloudflare') {
     if (!integrationKey.trim()) {
       setNotice('Enter the private integration test key configured in Cloudflare Pages.')
@@ -471,6 +513,19 @@ export default function App() {
       </div> : active === 'AI Repair Center' ? <div className="content repair-view">
         <div className="welcome-row"><div><div className="eyebrow"><WandSparkles size={14}/> CONTROLLED WEBSITE REPAIRS</div><h1>AI Repair Center</h1><p className="subhead">Turn crawl findings into reviewed, traceable repair proposals.</p></div><span className="workflow-badge">REPAIR CENTER 1.0</span></div>
         <section className="repair-banner"><div className="repair-banner-icon"><ShieldCheck size={22}/></div><div><b>Safe-by-design repair workflow</b><p>Review each proposal, approve only what you want, then connect a supported website integration to apply and verify changes.</p></div></section>
+        <section className="panel repair-execution-panel">
+          <div className="panel-heading"><div><h2>Auto-Repair Workspace</h2><p>Prepare an SEO title and meta description repair. Preview is read-only; apply requires explicit approval.</p></div><span className="repair-category approval">CONTROLLED MODE</span></div>
+          <div className="repair-execution-grid">
+            <label>Website platform<select value={repairPlatform} onChange={e=>{setRepairPlatform(e.target.value);setRepairPreview(null)}}><option value="cloudflare-pages">Cloudflare Pages (GitHub-connected)</option><option value="wordpress">WordPress (Rank Math / Yoast REST fields)</option></select></label>
+            {repairPlatform === 'wordpress'
+              ? <label>Exact WordPress page URL<input value={selectedRepairUrl} onChange={e=>setSelectedRepairUrl(e.target.value)} placeholder="https://example.com/page/" /></label>
+              : <label>Repository HTML file path<input value={repairFilePath} onChange={e=>setRepairFilePath(e.target.value)} placeholder="index.html" /></label>}
+            <label>Proposed SEO title<input value={repairTitle} onChange={e=>setRepairTitle(e.target.value)} maxLength={70} placeholder="Clear, descriptive page title" /></label>
+            <label>Proposed meta description<textarea value={repairDescription} onChange={e=>setRepairDescription(e.target.value)} maxLength={180} rows={3} placeholder="Accurately summarize this page for search visitors." /></label>
+          </div>
+          <div className="repair-card-footer"><span>Cloudflare Pages edits use a dedicated GitHub branch. WordPress apply remains locked until durable meta-field backups are supported.</span><div><button disabled={repairBusy} onClick={()=>runRepair('preview')}>{repairBusy?'Working…':'Prepare preview'}</button><button className="repair-approved" disabled={repairBusy || !repairPreview?.preview || repairPlatform==='wordpress'} onClick={()=>runRepair('apply')}>Approve & apply</button></div></div>
+          {repairPreview && <div className="repair-action"><small>{repairPreview.applied?'APPLIED & VERIFIED':'READ-ONLY PREVIEW'}</small><p>{repairPreview.url || repairPreview.filePath || 'Repair target'}</p><pre>{JSON.stringify(repairPreview,null,2)}</pre></div>}
+        </section>
         {!crawlResult ? <section className="panel repair-empty"><div className="coming-icon"><FileSearch size={24}/></div><h2>Run a full website crawl first</h2><p>Repair proposals are generated from actual page-level crawl findings. No sample issues or guessed fixes are shown.</p><button onClick={() => setActive('Site Audit')}>Open Site Audit</button></section> : (() => {
           const findings = buildDiagnosis(crawlResult);
           const proposals = findings.flatMap((item:any) => item.pages.map((finding:any) => {
