@@ -115,8 +115,8 @@ export const onRequestPost = async ({ request, env }: Context) => {
   try { body = await request.json(); } catch { return json({ error: "Invalid JSON request." }, 400); }
   const platform = body?.platform;
   const apply = body?.action === "apply";
-  if (body?.action !== "preview" && body?.action !== "apply") return json({ error: "Action must be preview or apply." }, 400);
-  if (apply && body?.approved !== true) return json({ error: "Explicit approval is required before applying a repair." }, 403);
+  if (body?.action !== "preview" && body?.action !== "apply" && body?.action !== "rollback") return json({ error: "Action must be preview, apply or rollback." }, 400);
+  if ((apply || body?.action === "rollback") && body?.approved !== true) return json({ error: "Explicit approval is required before applying or rolling back a repair." }, 403);
   const title = cleanText(body?.title, 70);
   const description = cleanText(body?.description, 180);
   if (body?.action !== "rollback") {
