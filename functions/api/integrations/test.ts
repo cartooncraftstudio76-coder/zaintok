@@ -29,8 +29,8 @@ function validWordPressUrl(value: string): URL {
   if (url.protocol !== "https:" || url.username || url.password ||
       host === "localhost" || host.endsWith(".localhost") || host.endsWith(".local") ||
       host.endsWith(".internal") || host.includes(":") ||
-      /^(10|127|169\\.254|192\\.168)\\./.test(host) ||
-      /^172\\.(1[6-9]|2[0-9]|3[01])\\./.test(host)) {
+      /^(10|127|169\.254|192\.168)\./.test(host) ||
+      /^172\.(1[6-9]|2[0-9]|3[01])\./.test(host)) {
     throw new Error("WordPress URL must be a public HTTPS site.");
   }
   url.hash = "";
@@ -41,7 +41,7 @@ async function timedFetch(url: string, init: RequestInit = {}) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 10000);
   try {
-    return await fetch(url, { ...init, signal: controller.signal, redirect: "follow" });
+    return await fetch(url, { ...init, signal: controller.signal, redirect: "error" });
   } finally {
     clearTimeout(timer);
   }
