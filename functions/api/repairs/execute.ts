@@ -66,55 +66,23 @@ function encodeBase64(value: string) {
   for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
   return btoa(binary);
 }
-async function wordpressRepair(env: Env, targetUrl: string, title: string, description: string, apply: boolean) {
+async function wordpressRepair(env: Env, targetUrl: string, title: string, description: string, action: "preview" | "apply" | "rollback", backupId?: string) {
   if (!env.WP_SITE_URL || !env.WP_USERNAME || !env.WP_APP_PASSWORD) throw new Error("WordPress server-side credentials are not configured.");
   const site = safeSiteUrl(env.WP_SITE_URL);
   const target = safeSiteUrl(targetUrl);
   if (target.origin !== site.origin) throw new Error("The target URL must belong to the connected WordPress site.");
-  const slug = target.pathname.split("/").filter(Boolean).pop() || "";
-  if (!slug) throw new Error("The homepage is not supported by this first WordPress repair adapter.");
   const auth = btoa(unescape(encodeURIComponent(env.WP_USERNAME + ":" + env.WP_APP_PASSWORD)));
-  const headers = { Authorization: `Basic ${auth}`, Accept: "application/json", "Content-Type": "application/json" };
-  let post: any = null;
-  let postType = "";
-  for (const type of ["pages", "posts"]) {
-    const endpoint = new URL(`/wp-json/wp/v2/${type}`, site);
-    endpoint.searchParams.set("slug", slug);
-    endpoint.searchParams.set("context", "edit");
-    endpoint.searchParams.set("per_page", "10");
-    const response = await timedFetch(endpoint.toString(), { headers });
-    if (!response.ok) throw new Error(`WordPress lookup failed (HTTP ${response.status}). Check REST API access and permissions.`);
-    const matches = await response.json() as any[];
-    post = matches.find(item => {
-      try { return new URL(item.link).pathname.replace(/\/$/, "") === target.pathname.replace(/\/$/, ""); } catch { return false; }
-    }) || null;
-    if (post) { postType = type; break; }
-  }
-  if (!post) throw new Error("Could not match this URL to one unique WordPress page or post. No changes were made.");
-  const meta = post.meta && typeof post.meta === "object" ? post.meta : {};
-  const titleKey = Object.prototype.hasOwnProperty.call(meta, "rank_math_title") ? "rank_math_title" :
-    Object.prototype.hasOwnProperty.call(meta, "wpseo_title") ? "wpseo_title" : "";
-  const descriptionKey = Object.prototype.hasOwnProperty.call(meta, "rank_math_description") ? "rank_math_description" :
-    Object.prototype.hasOwnProperty.call(meta, "wpseo_metadesc") ? "wpseo_metadesc" : "";
-  const update: any = {};
-  if (title && titleKey) update.meta = { ...(update.meta || {}), [titleKey]: title };
-  if (description && descriptionKey) update.meta = { ...(update.meta || {}), [descriptionKey]: description };
-  if (!Object.keys(update).length) {
-    throw new Error("The connected WordPress REST API does not expose Rank Math or Yoast SEO fields for editing. Enable the relevant fields in a secure custom REST integration first; no changes were made.");
-  }
-  if (!apply) return { preview: true, platform: "wordpress", postId: post.id, postType, url: post.link, current: { title: titleKey ? meta[titleKey] || "" : "", description: descriptionKey ? meta[descriptionKey] || "" : "" }, proposed: { title: titleKey ? title : undefined, description: descriptionKey ? description : undefined }, backup: "Preview only. WordPress apply is locked until durable backups for SEO metadata are implemented." };
-  throw new Error("WordPress apply is intentionally locked in this build. SEO metadata backup and rollback must be implemented and verified before any write is allowed.");
-  const endpoint = new URL(`/wp-json/wp/v2/${postType}/${post.id}`, site);
-  const response = await timedFetch(endpoint.toString(), { method: "POST", headers, body: JSON.stringify(update) });
-  const result = await response.json() as any;
-  if (!response.ok) throw new Error(result?.message || `WordPress update failed (HTTP ${response.status}).`);
-  const verify = await timedFetch(endpoint.toString() + "?context=edit", { headers });
-  const checked = await verify.json() as any;
-  if (!verify.ok) throw new Error("The update was sent, but WordPress read-back verification failed. Check the page before retrying.");
-  const titleOk = !titleKey || (checked.meta?.[titleKey] || "") === title;
-  const descriptionOk = !descriptionKey || (checked.meta?.[descriptionKey] || "") === description;
-  if (!titleOk || !descriptionOk) throw new Error("WordPress accepted the update but the saved SEO fields did not match the proposal. Manual review is required.");
-  return { applied: true, verified: true, platform: "wordpress", url: result.link || post.link, postId: post.id, fields: Object.keys(update.meta) };
+  const endpoint = new URL("/wp-json/zaintok/v1/repair", site);
+  const response = await timedFetch(endpoint.toString(), {
+    method: "POST",
+    headers: { Authorization: `Basic ${auth}`, Accept: "application/json", "Content-Type": "application/json" },
+    body: JSON.stringify({ action, url: target.toString(), title, description, backup_id: backupId })
+  });
+  const data = await response.json() as any;
+  if (!response.ok) throw new Error(data?.message || `WordPress repair bridge returned HTTP ${response.status}. Install and activate the Zaintok Safe SEO Repair Bridge plugin.`);
+  if (action === "apply" && (!data.applied || !data.verified || !data.backup_id)) throw new Error("WordPress did not confirm backup, apply and verification. Review the page before retrying.");
+  if (action === "rollback" && (!data.rolled_back || !data.verified)) throw new Error("WordPress did not confirm rollback verification.");
+  return data;
 }
 async function githubPagesRepair(env: Env, filePath: string, title: string, description: string, apply: boolean) {
   if (!env.GITHUB_TOKEN || !env.GITHUB_OWNER || !env.GITHUB_REPO || !env.GITHUB_BRANCH) {
@@ -151,12 +119,18 @@ export const onRequestPost = async ({ request, env }: Context) => {
   if (apply && body?.approved !== true) return json({ error: "Explicit approval is required before applying a repair." }, 403);
   const title = cleanText(body?.title, 70);
   const description = cleanText(body?.description, 180);
-  if (!title || !description) return json({ error: "A proposed SEO title and meta description are both required." }, 400);
-  if (title.length < 10 || description.length < 50) return json({ error: "The proposed title or description is too short to be a useful SEO snippet." }, 400);
+  if (body?.action !== "rollback") {
+    if (!title || !description) return json({ error: "A proposed SEO title and meta description are both required." }, 400);
+    if (title.length < 10 || description.length < 50) return json({ error: "The proposed title or description is too short to be a useful SEO snippet." }, 400);
+  }
   try {
     if (platform === "wordpress") {
       if (typeof body?.url !== "string") return json({ error: "A target WordPress page URL is required." }, 400);
-      return json(await wordpressRepair(env, body.url, title, description, apply));
+      if (body?.action === "rollback") {
+        if (typeof body?.backupId !== "string" || !body.backupId) return json({ error: "A WordPress backup ID is required for rollback." }, 400);
+        return json(await wordpressRepair(env, body.url, "", "", "rollback", body.backupId));
+      }
+      return json(await wordpressRepair(env, body.url, title, description, apply ? "apply" : "preview"));
     }
     if (platform === "cloudflare-pages") {
       if (typeof body?.filePath !== "string") return json({ error: "A repository HTML file path is required." }, 400);
