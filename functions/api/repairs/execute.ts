@@ -7,6 +7,9 @@ type Env = {
   GITHUB_OWNER?: string;
   GITHUB_REPO?: string;
   GITHUB_BRANCH?: string;
+  CF_ACCOUNT_ID?: string;
+  CF_API_TOKEN?: string;
+  CF_PAGES_PROJECT?: string;
 };
 
 type Context = { request: Request; env: Env };
@@ -105,7 +108,22 @@ async function githubPagesRepair(env: Env, filePath: string, title: string, desc
   const verify = await timedFetch(api + `?ref=${encodeURIComponent(env.GITHUB_BRANCH)}`, { headers });
   const latest = await verify.json() as any;
   if (!verify.ok || decodeBase64(latest.content || "") !== updated) throw new Error("GitHub accepted the commit, but read-back verification failed. Check the branch before retrying.");
-  return { applied: true, verified: true, platform: "cloudflare-pages-github", filePath, branch: env.GITHUB_BRANCH, commit: saved.commit?.sha || null, backup: "Previous file version retained in Git history." };
+  let pagesDeployment: any = { checked: false, status: "not-checked", message: "GitHub file change was verified. Configure CF_ACCOUNT_ID, CF_API_TOKEN and CF_PAGES_PROJECT to check the Cloudflare Pages preview deployment." };
+  if (env.CF_ACCOUNT_ID && env.CF_API_TOKEN && env.CF_PAGES_PROJECT) {
+    const deploymentsUrl = new URL(`https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(env.CF_ACCOUNT_ID)}/pages/projects/${encodeURIComponent(env.CF_PAGES_PROJECT)}/deployments`);
+    deploymentsUrl.searchParams.set("per_page", "20");
+    const deployResponse = await timedFetch(deploymentsUrl.toString(), { headers: { Authorization: `Bearer ${env.CF_API_TOKEN}`, Accept: "application/json" } });
+    const deployData = await deployResponse.json() as any;
+    if (deployResponse.ok && deployData.success) {
+      const match = (deployData.result || []).find((d: any) => d.deployment_trigger?.metadata?.commit_hash === (saved.commit?.sha || ""));
+      pagesDeployment = match
+        ? { checked: true, status: match.latest_stage?.status || "unknown", environment: match.environment || "unknown", url: match.url || null, branch: match.deployment_trigger?.metadata?.branch || env.GITHUB_BRANCH, message: "Cloudflare deployment status matched to this exact repair commit." }
+        : { checked: true, status: "pending-or-not-found", message: "GitHub commit is verified, but Cloudflare has not reported a deployment for this commit yet. Check branch preview settings and retry status check." };
+    } else {
+      pagesDeployment = { checked: true, status: "check-failed", message: "GitHub commit is verified, but Cloudflare deployment status could not be read. Check the Cloudflare API token and Pages project name." };
+    }
+  }
+  return { applied: true, verified: true, site_deployed: pagesDeployment.status === "success", platform: "cloudflare-pages-github", filePath, branch: env.GITHUB_BRANCH, commit: saved.commit?.sha || null, deployment: pagesDeployment, backup: "Previous file version retained in Git history." };
 }
 export const onRequestPost = async ({ request, env }: Context) => {
   const origin = request.headers.get("Origin");
