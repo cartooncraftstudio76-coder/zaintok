@@ -102,8 +102,8 @@ async function wordpressRepair(env: Env, targetUrl: string, title: string, descr
   if (!Object.keys(update).length) {
     throw new Error("The connected WordPress REST API does not expose Rank Math or Yoast SEO fields for editing. Enable the relevant fields in a secure custom REST integration first; no changes were made.");
   }
-  if (!apply) return { preview: true, platform: "wordpress", postId: post.id, postType, url: post.link, current: { title: titleKey ? meta[titleKey] || "" : "", description: descriptionKey ? meta[descriptionKey] || "" : "" }, proposed: { title: titleKey ? title : undefined, description: descriptionKey ? description : undefined }, backup: "WordPress revision/meta backup capability must be confirmed before apply." };
-  if (!post._links?.["wp:action-publish"] && !post._links?.self) throw new Error("WordPress did not return an editable resource link.");
+  if (!apply) return { preview: true, platform: "wordpress", postId: post.id, postType, url: post.link, current: { title: titleKey ? meta[titleKey] || "" : "", description: descriptionKey ? meta[descriptionKey] || "" : "" }, proposed: { title: titleKey ? title : undefined, description: descriptionKey ? description : undefined }, backup: "Preview only. WordPress apply is locked until durable backups for SEO metadata are implemented." };
+  throw new Error("WordPress apply is intentionally locked in this build. SEO metadata backup and rollback must be implemented and verified before any write is allowed.");
   const endpoint = new URL(`/wp-json/wp/v2/${postType}/${post.id}`, site);
   const response = await timedFetch(endpoint.toString(), { method: "POST", headers, body: JSON.stringify(update) });
   const result = await response.json() as any;
