@@ -26,7 +26,7 @@ function safeEqual(a: string, b: string) {
 function base64url(input: Uint8Array) {
   let binary = "";
   for (const byte of input) binary += String.fromCharCode(byte);
-  return btoa(binary).replace(/\\+/g, "-").replace(/\\//g, "_").replace(/=+$/g, "");
+  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
 }
 async function signApproval(env: Env, payload: Record<string, unknown>) {
   if (!env.INTEGRATION_ADMIN_KEY) throw new Error("Approval signing key is not configured.");
