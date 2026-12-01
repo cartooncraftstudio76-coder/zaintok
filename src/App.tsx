@@ -184,7 +184,7 @@ export default function App() {
   const [repairPreview, setRepairPreview] = useState<any>(null)
   const [repairBackupId, setRepairBackupId] = useState('')
   const [repairBusy, setRepairBusy] = useState(false)
-  async function runRepair(action: 'preview' | 'apply' | 'rollback') {
+  async function runRepair(action: 'preview' | 'apply' | 'rollback') {\n    if (action === 'apply' && !repairPreview?.approval_token) {\n      setNotice('Prepare a fresh preview before applying this repair.');\n      return;\n    }
     if (!integrationKey.trim()) {
       setNotice('Enter the private integration test key before preparing a repair.')
       return
@@ -200,7 +200,7 @@ export default function App() {
         platform: repairPlatform,
         title: repairTitle,
         description: repairDescription,
-        approved: action === 'apply' || action === 'rollback'
+        approvalToken: action === 'apply' ? repairPreview?.approval_token : undefined
       }
       if (repairPlatform === 'wordpress') {
         payload.url = selectedRepairUrl
