@@ -216,7 +216,7 @@ export default function App() {
       setRepairPreview(data)
       if (data.backup_id) setRepairBackupId(data.backup_id)
       if (action === 'rollback' && data.rolled_back) setRepairBackupId('')
-      setNotice(action === 'preview' ? 'Repair preview prepared. No website content was changed.' : action === 'rollback' ? (data.verified ? 'Previous WordPress SEO values restored and verified.' : 'Rollback needs review.') : (data.verified ? 'Repair applied and verified.' : 'Repair request completed; verification needs review.'))
+      setNotice(action === 'preview' ? 'Repair preview prepared. No website content was changed.' : action === 'rollback' ? (data.verified ? 'Previous WordPress SEO values restored and verified.' : 'Rollback needs review.') : (data.platform === 'cloudflare-pages-github' ? (data.site_deployed ? 'Repair committed, file verified and Cloudflare deployment succeeded.' : 'Repair committed and repository file verified. Cloudflare live/preview deployment is not yet confirmed.') : (data.verified ? 'Repair applied and verified.' : 'Repair request completed; verification needs review.')))
     } catch (error) {
       setNotice(error instanceof Error ? error.message : 'Repair request failed.')
     } finally {
