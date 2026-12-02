@@ -1,0 +1,43 @@
+name: Validate Zaintok build
+
+on:
+  push:
+    branches:
+      - feature/auto-repair-integrations
+  pull_request:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Install dependencies
+        run: npm install
+      - name: Typecheck and build
+        run: npm run build
+
+      - name: Setup PHP for WordPress bridge validation
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.2'
+      - name: Lint WordPress repair bridge
+        run: php -l wordpress-plugin/zaintok-safe-repair-bridge.php
+
+      - name: Package WordPress bridge plugin
+        run: |
+          mkdir -p dist
+          mkdir -p dist/zaintok-safe-repair-bridge
+          cp wordpress-plugin/zaintok-safe-repair-bridge.php dist/zaintok-safe-repair-bridge/
+          cd dist
+          zip -r zaintok-safe-repair-bridge.zip zaintok-safe-repair-bridge
+      - name: Upload WordPress plugin package
+        uses: actions/upload-artifact@v4
+        with:
+          name: zaintok-safe-repair-bridge
+          path: dist/zaintok-safe-repair-bridge.zip
+          if-no-files-found: error

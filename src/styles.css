@@ -202,3 +202,19 @@
 .repair-view .repair-card>p{color:#65738d;font-size:13px;line-height:1.65;margin:10px 0}
 .repair-view .repair-card-footer button{border:0;border-radius:8px;background:linear-gradient(110deg,#2869f5,#7953e8);color:#fff;font-weight:650;padding:9px 13px;cursor:pointer}
 @media(max-width:700px){.repair-view .repair-summary-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.repair-view .repair-card-footer{align-items:flex-start;flex-direction:column}}
+
+
+/* Auto-repair workspace */
+.repair-execution-panel{margin:18px 0;padding:18px;background:#fff;border:1px solid #e6eaf4;border-radius:13px}
+.repair-execution-panel .panel-heading{display:flex;justify-content:space-between;align-items:flex-start;gap:12px;margin-bottom:15px}
+.repair-execution-panel .panel-heading h2{font:750 16px Manrope;color:#293754;margin:0}
+.repair-execution-panel .panel-heading p{font-size:10px;color:#7b87a0;line-height:1.55;margin:5px 0 0}
+.repair-execution-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.repair-execution-grid label{display:grid;gap:6px;font-size:9px;font-weight:700;color:#687590}
+.repair-execution-grid input,.repair-execution-grid textarea,.repair-execution-grid select{width:100%;box-sizing:border-box;border:1px solid #dfe5f1;border-radius:7px;padding:10px;background:#fbfcff;color:#33415f;font:11px 'DM Sans';outline:none}
+.repair-execution-grid input:focus,.repair-execution-grid textarea:focus,.repair-execution-grid select:focus{border-color:#7185ef;box-shadow:0 0 0 3px #7185ef18}
+.repair-execution-panel .repair-card-footer>div{display:flex;gap:8px;flex-wrap:wrap}
+.repair-execution-panel .repair-card-footer button:disabled{opacity:.45;cursor:not-allowed}
+.repair-execution-panel .repair-action{margin-top:13px;overflow:auto}
+.repair-execution-panel pre{white-space:pre-wrap;overflow-wrap:anywhere;font:10px/1.5 ui-monospace,monospace;color:#405071;max-height:260px;overflow:auto}
+@media(max-width:700px){.repair-execution-grid{grid-template-columns:1fr}.repair-execution-panel .panel-heading{flex-direction:column}.repair-execution-panel .repair-card-footer>div{width:100%;flex-direction:column}.repair-execution-panel .repair-card-footer button{width:100%}}
