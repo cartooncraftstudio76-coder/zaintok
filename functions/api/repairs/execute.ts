@@ -57,7 +57,7 @@ function cleanText(value: unknown, max: number) {
 }
 function isPrivateOrReservedIPv4(host: string): boolean {
   const parts = host.split(".");
-  if (parts.length !== 4 || parts.some(part => !/^\\d{1,3}$/.test(part) || Number(part) > 255)) return false;
+  if (parts.length !== 4 || parts.some(part => !/^\d{1,3}$/.test(part) || Number(part) > 255)) return false;
   const [a, b, c] = parts.map(Number);
   return a === 0 || a === 10 || a === 127 || a >= 224 ||
     (a === 100 && b >= 64 && b <= 127) ||
@@ -73,18 +73,20 @@ function isPrivateOrReservedIPv4(host: string): boolean {
 function safeSiteUrl(value: string): URL {
   let url: URL;
   try { url = new URL(value); } catch { throw new Error("WordPress URL must be a valid public HTTPS URL."); }
-  const host = url.hostname.toLowerCase().replace(/\\.$/, "");
-  const ipLiteral = /^\\d{1,3}(?:\\.\\d{1,3}){3}$/.test(host) || host.includes(":") || host.startsWith("[");
-  const labelsValid = host.length <= 253 && host.split(".").every(label =>
+  const host = url.hostname.toLowerCase().replace(/\.$/, "").replace(/^\[|\]$/g, "");
+  const ipv4Literal = /^\d{1,3}(?:\.\d{1,3}){3}$/.test(host);
+  const ipv6Literal = host.includes(":");
+  const labels = host.split(".");
+  const labelsValid = host.length <= 253 && host.includes(".") && labels.every(label =>
     label.length > 0 && label.length <= 63 && /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/.test(label)
-  );
+  ) && /^[a-z][a-z0-9-]{1,62}$/.test(labels[labels.length - 1]);
+  const blockedSuffixes = [".localhost", ".local", ".localdomain", ".internal", ".lan", ".home", ".corp", ".test", ".invalid", ".example", ".onion", ".arpa"];
   if (url.protocol !== "https:" || url.username || url.password || url.port ||
-      ipLiteral || isPrivateOrReservedIPv4(host) || !labelsValid ||
-      host === "localhost" || host.endsWith(".localhost") || host.endsWith(".local") ||
-      host.endsWith(".internal") || host === "metadata.google.internal" ||
-      host === "metadata" || host.endsWith(".test") || host.endsWith(".invalid") ||
-      host.endsWith(".example")) {
-    throw new Error("WordPress URL must use a public DNS hostname over HTTPS; IP literals, local and reserved hosts, credentials and custom ports are blocked.");
+      ipv4Literal || ipv6Literal || isPrivateOrReservedIPv4(host) || !labelsValid ||
+      host === "localhost" || host === "metadata" || host === "metadata.google.internal" ||
+      blockedSuffixes.some(suffix => host.endsWith(suffix)) ||
+      /^\d+$/.test(labels[labels.length - 1])) {
+    throw new Error("WordPress URL must use a public DNS hostname over HTTPS; IP literals, local/reserved hostnames, credentials and custom ports are blocked.");
   }
   url.hash = "";
   return url;
@@ -95,6 +97,7 @@ async function timedFetch(url: string, init: RequestInit = {}) {
   try { return await fetch(url, { ...init, signal: controller.signal, redirect: "error" }); }
   finally { clearTimeout(timer); }
 }
+
 function updateHtml(html: string, title: string, description: string) {
   if (!/<head\b[^>]*>/i.test(html) || !/<\/head\s*>/i.test(html)) throw new Error("The selected file does not contain a complete HTML head.");
   let next = html;
