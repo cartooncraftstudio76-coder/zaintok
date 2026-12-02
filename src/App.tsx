@@ -184,8 +184,8 @@ export default function App() {
   const [repairPreview, setRepairPreview] = useState<any>(null)
   const [repairBackupId, setRepairBackupId] = useState('')
   const [repairBusy, setRepairBusy] = useState(false)
-  async function runRepair(action: 'preview' | 'apply' | 'rollback') {
-    if (action === 'apply' && !repairPreview?.approval_token) {
+  async function runRepair(action: 'preview' | 'apply' | 'rollback-preview' | 'rollback') {
+    if ((action === 'apply' || action === 'rollback') && !repairPreview?.approval_token) {
       setNotice('Prepare a fresh preview before applying this repair.');
       return;
     }
@@ -208,7 +208,7 @@ export default function App() {
       }
       if (repairPlatform === 'wordpress') {
         payload.url = selectedRepairUrl
-        if (action === 'rollback') payload.backupId = repairBackupId
+        if (action === 'rollback-preview' || action === 'rollback') payload.backupId = repairBackupId
       } else payload.filePath = repairFilePath
       const response = await fetch('/api/repairs/execute', {
         method: 'POST',
@@ -220,7 +220,7 @@ export default function App() {
       setRepairPreview(data)
       if (data.backup_id) setRepairBackupId(data.backup_id)
       if (action === 'rollback' && data.rolled_back) setRepairBackupId('')
-      setNotice(action === 'preview' ? 'Repair preview prepared. No website content was changed.' : action === 'rollback' ? (data.verified ? 'Previous WordPress SEO values restored and verified.' : 'Rollback needs review.') : (data.platform === 'cloudflare-pages-github' ? (data.site_deployed ? 'Repair committed, file verified and Cloudflare deployment succeeded.' : 'Repair committed and repository file verified. Cloudflare live/preview deployment is not yet confirmed.') : (data.verified ? 'Repair applied and verified.' : 'Repair request completed; verification needs review.')))
+      setNotice(action === 'preview' ? 'Repair preview prepared. No website content was changed.' : action === 'rollback-preview' ? 'Rollback preview prepared. No website content was changed.' : action === 'rollback' ? (data.verified ? 'Previous WordPress SEO values restored and verified.' : 'Rollback needs review.') : (data.platform === 'cloudflare-pages-github' ? (data.site_deployed ? 'Repair committed, file verified and Cloudflare deployment succeeded.' : 'Repair committed and repository file verified. Cloudflare live/preview deployment is not yet confirmed.') : (data.verified ? 'Repair applied and verified.' : 'Repair request completed; verification needs review.')))
     } catch (error) {
       setNotice(error instanceof Error ? error.message : 'Repair request failed.')
     } finally {
@@ -532,7 +532,7 @@ export default function App() {
             <label>Proposed SEO title<input value={repairTitle} onChange={e=>setRepairTitle(e.target.value)} maxLength={70} placeholder="Clear, descriptive page title" /></label>
             <label>Proposed meta description<textarea value={repairDescription} onChange={e=>setRepairDescription(e.target.value)} maxLength={180} rows={3} placeholder="Accurately summarize this page for search visitors." /></label>
           </div>
-          <div className="repair-card-footer"><span>Cloudflare Pages edits go to a dedicated GitHub branch. WordPress creates a metadata backup before applying. Rollback is temporarily disabled until its separate signed-approval flow is completed.</span><div><button disabled={repairBusy} onClick={()=>runRepair('preview')}>{repairBusy?'Working…':'Prepare preview'}</button><button className="repair-approved" disabled={repairBusy || !repairPreview?.preview} onClick={()=>runRepair('apply')}>Approve & apply</button></div></div>
+          <div className="repair-card-footer"><span>Cloudflare Pages edits go to a dedicated GitHub branch. WordPress creates a metadata backup before applying. WordPress rollback requires a fresh preview and a separate 5-minute approval.</span><div style={{display:'flex',gap:8,flexWrap:'wrap'}}><button disabled={repairBusy} onClick={()=>runRepair('preview')}>{repairBusy?'Working…':'Prepare preview'}</button><button className="repair-approved" disabled={repairBusy || !repairPreview?.preview || repairPlatform==='wordpress' && !repairPreview?.approval_token} onClick={()=>runRepair('apply')}>Approve & apply</button>{repairPlatform==='wordpress' && <><button disabled={repairBusy || !repairBackupId} onClick={()=>runRepair('rollback-preview')}>Prepare rollback</button><button className="repair-approved" disabled={repairBusy || !repairPreview?.rollback_preview || !repairPreview?.approval_token} onClick={()=>runRepair('rollback')}>Approve rollback</button></>}</div></div>
           {repairPreview && <div className="repair-action"><small>{repairPreview.applied?'APPLIED & VERIFIED':'READ-ONLY PREVIEW'}</small><p>{repairPreview.url || repairPreview.filePath || 'Repair target'}</p><pre>{JSON.stringify(repairPreview,null,2)}</pre></div>}
         </section>
         {!crawlResult ? <section className="panel repair-empty"><div className="coming-icon"><FileSearch size={24}/></div><h2>Run a full website crawl first</h2><p>Repair proposals are generated from actual page-level crawl findings. No sample issues or guessed fixes are shown.</p><button onClick={() => setActive('Site Audit')}>Open Site Audit</button></section> : (() => {
