@@ -93,7 +93,7 @@ function encodeBase64(value: string) {
   for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
   return btoa(binary);
 }
-async function wordpressRepair(env: Env, targetUrl: string, title: string, description: string, action: "preview" | "apply" | "rollback", backupId?: string) {
+async function wordpressRepair(env: Env, targetUrl: string, title: string, description: string, action: "preview" | "apply" | "rollback-preview" | "rollback", backupId?: string) {
   if (!env.WP_SITE_URL || !env.WP_USERNAME || !env.WP_APP_PASSWORD) throw new Error("WordPress server-side credentials are not configured.");
   const site = safeSiteUrl(env.WP_SITE_URL);
   const target = safeSiteUrl(targetUrl);
@@ -109,6 +109,7 @@ async function wordpressRepair(env: Env, targetUrl: string, title: string, descr
   if (!response.ok) throw new Error(data?.message || `WordPress repair bridge returned HTTP ${response.status}. Install and activate the Zaintok Safe SEO Repair Bridge plugin.`);
   if (action === "apply" && (!data.applied || !data.verified || !data.backup_id)) throw new Error("WordPress did not confirm backup, apply and verification. Review the page before retrying.");
   if (action === "rollback" && (!data.rolled_back || !data.verified)) throw new Error("WordPress did not confirm rollback verification.");
+  if (action === "rollback-preview" && (!data.rollback_preview || !data.backup_id || !data.proposed)) throw new Error("WordPress did not return a valid rollback preview.");
   return data;
 }
 async function githubPagesRepair(env: Env, filePath: string, title: string, description: string, apply: boolean) {
@@ -157,22 +158,36 @@ export const onRequestPost = async ({ request, env }: Context) => {
   try { body = await request.json(); } catch { return json({ error: "Invalid JSON request." }, 400); }
   const platform = body?.platform;
   const apply = body?.action === "apply";
-  if (body?.action !== "preview" && body?.action !== "apply" && body?.action !== "rollback") return json({ error: "Action must be preview, apply or rollback." }, 400);
-  if (body?.action === "rollback") return json({ error: "Rollback is temporarily disabled until a separate signed rollback-preview flow is available. No changes were made." }, 409);
+  if (!["preview", "apply", "rollback-preview", "rollback"].includes(body?.action)) return json({ error: "Action must be preview, apply, rollback-preview or rollback." }, 400);
+  if ((body?.action === "rollback-preview" || body?.action === "rollback") && platform !== "wordpress") {
+    return json({ error: "Signed rollback is currently supported for WordPress only. No changes were made." }, 409);
+  }
   const title = cleanText(body?.title, 70);
   const description = cleanText(body?.description, 180);
-  if (body?.action !== "rollback") {
+  const backupId = cleanText(body?.backupId, 80);
+  if (body?.action === "rollback-preview" || body?.action === "rollback") {
+    if (!backupId) return json({ error: "A valid backup ID is required for rollback." }, 400);
+  } else {
     if (!title || !description) return json({ error: "A proposed SEO title and meta description are both required." }, 400);
     if (title.length < 10 || description.length < 50) return json({ error: "The proposed title or description is too short to be a useful SEO snippet." }, 400);
   }
   try {
     const target = platform === "wordpress" ? cleanText(body?.url, 2048) : cleanText(body?.filePath, 500);
     if (!target) return json({ error: platform === "wordpress" ? "A target WordPress page URL is required." : "A repository HTML file path is required." }, 400);
-    const approvalScope = { platform, target, title, description };
-    if (apply && !(await verifyApproval(env, cleanText(body?.approvalToken, 4000), approvalScope))) {
+    const isRollback = body?.action === "rollback-preview" || body?.action === "rollback";
+    const approvalScope = isRollback
+      ? { platform, target, action: "rollback", backupId }
+      : { platform, target, title, description, action: "apply" };
+    if ((apply || body?.action === "rollback") && !(await verifyApproval(env, cleanText(body?.approvalToken, 4000), approvalScope))) {
       return json({ error: "This approval is missing, expired, or does not match the exact preview. Prepare a fresh preview before applying." }, 403);
     }
     if (platform === "wordpress") {
+      if (body?.action === "rollback-preview") {
+        const preview = await wordpressRepair(env, target, "", "", "rollback-preview", backupId);
+        const approval_token = await signApproval(env, { ...approvalScope, exp: Date.now() + 5 * 60 * 1000 });
+        return json({ ...preview, approval_token, approval_expires_in_seconds: 300 });
+      }
+      if (body?.action === "rollback") return json(await wordpressRepair(env, target, "", "", "rollback", backupId));
       if (body?.action === "preview") {
         const preview = await wordpressRepair(env, target, title, description, "preview");
         const approval_token = await signApproval(env, { ...approvalScope, exp: Date.now() + 5 * 60 * 1000 });
