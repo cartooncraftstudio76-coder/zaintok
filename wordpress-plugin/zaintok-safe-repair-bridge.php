@@ -114,7 +114,7 @@ final class Zaintok_Safe_Repair_Bridge {
         $backup_id = sanitize_text_field((string) $request->get_param('backup_id'));
         if (!wp_is_uuid($backup_id)) return new WP_Error('zaintok_backup_invalid', 'Backup ID is invalid.', ['status' => 400]);
         $backup = get_option('zaintok_repair_backup_' . $backup_id);
-        if (!is_array($backup) || empty($backup['post_id']) || empty($backup['keys']) || empty($backup['values'])) {
+        if (!is_array($backup) || empty($backup['post_id']) || empty($backup['keys']) || !is_array($backup['values']) || !array_key_exists('title', $backup['values']) || !array_key_exists('description', $backup['values'])) {
             return new WP_Error('zaintok_backup_missing', 'Backup was not found or is incomplete.', ['status' => 404]);
         }
         if (!empty($backup['rolled_back_at'])) return new WP_Error('zaintok_backup_used', 'This backup has already been rolled back.', ['status' => 409]);
@@ -142,7 +142,7 @@ final class Zaintok_Safe_Repair_Bridge {
         $backup_id = sanitize_text_field((string) $request->get_param('backup_id'));
         $option_key = 'zaintok_repair_backup_' . $backup_id;
         $backup = get_option($option_key);
-        if (!wp_is_uuid($backup_id) || !is_array($backup) || empty($backup['post_id']) || empty($backup['keys']) || empty($backup['values'])) {
+        if (!wp_is_uuid($backup_id) || !is_array($backup) || empty($backup['post_id']) || empty($backup['keys']) || !is_array($backup['values']) || !array_key_exists('title', $backup['values']) || !array_key_exists('description', $backup['values'])) {
             return new WP_Error('zaintok_backup_missing', 'Backup was not found.', ['status' => 404]);
         }
         if (!empty($backup['rolled_back_at'])) return new WP_Error('zaintok_backup_used', 'This backup has already been rolled back.', ['status' => 409]);
