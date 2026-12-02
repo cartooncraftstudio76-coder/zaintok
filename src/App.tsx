@@ -204,7 +204,7 @@ export default function App() {
         platform: repairPlatform,
         title: repairTitle,
         description: repairDescription,
-        approvalToken: action === 'apply' ? repairPreview?.approval_token : undefined
+        approvalToken: action === 'apply' || action === 'rollback' ? repairPreview?.approval_token : undefined
       }
       if (repairPlatform === 'wordpress') {
         payload.url = selectedRepairUrl
