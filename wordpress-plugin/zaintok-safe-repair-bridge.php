@@ -44,10 +44,13 @@ final class Zaintok_Safe_Repair_Bridge {
 
     public static function can_edit_target($request) {
         $action = (string) $request->get_param('action');
-        if ($action === 'rollback') {
+        if ($action === 'rollback' || $action === 'rollback-preview') {
             $backup_id = sanitize_text_field((string) $request->get_param('backup_id'));
             $backup = get_option('zaintok_repair_backup_' . $backup_id);
-            return is_array($backup) && !empty($backup['post_id']) && current_user_can('edit_post', (int) $backup['post_id']);
+            if (!is_array($backup) || empty($backup['post_id']) || !current_user_can('edit_post', (int) $backup['post_id'])) return false;
+            if (!empty($backup['rolled_back_at'])) return false;
+            $target_id = self::target_id($request);
+            return $target_id === (int) $backup['post_id'];
         }
         $post_id = self::target_id($request);
         return $post_id > 0 && current_user_can('edit_post', $post_id);
@@ -61,6 +64,7 @@ final class Zaintok_Safe_Repair_Bridge {
 
     public static function repair($request) {
         $action = sanitize_key((string) $request->get_param('action'));
+        if ($action === 'rollback-preview') return self::preview_rollback($request);
         if ($action === 'rollback') return self::rollback($request);
         $post_id = self::target_id($request);
         if (!$post_id) return new WP_Error('zaintok_target_not_found', 'The target URL did not match a page or post on this WordPress site.', ['status' => 404]);
@@ -106,20 +110,51 @@ final class Zaintok_Safe_Repair_Bridge {
         return rest_ensure_response(['applied' => true, 'verified' => true, 'platform' => 'wordpress', 'post_id' => $post_id, 'url' => get_permalink($post_id), 'seo_plugin' => $keys['plugin'], 'backup_id' => $backup_id, 'current' => $current, 'saved' => ['title' => $saved_title, 'description' => $saved_description]]);
     }
 
+    private static function preview_rollback($request) {
+        $backup_id = sanitize_text_field((string) $request->get_param('backup_id'));
+        if (!wp_is_uuid($backup_id)) return new WP_Error('zaintok_backup_invalid', 'Backup ID is invalid.', ['status' => 400]);
+        $backup = get_option('zaintok_repair_backup_' . $backup_id);
+        if (!is_array($backup) || empty($backup['post_id']) || empty($backup['keys']) || empty($backup['values'])) {
+            return new WP_Error('zaintok_backup_missing', 'Backup was not found or is incomplete.', ['status' => 404]);
+        }
+        if (!empty($backup['rolled_back_at'])) return new WP_Error('zaintok_backup_used', 'This backup has already been rolled back.', ['status' => 409]);
+        $post_id = (int) $backup['post_id'];
+        return rest_ensure_response([
+            'rollback_preview' => true,
+            'platform' => 'wordpress',
+            'backup_id' => $backup_id,
+            'post_id' => $post_id,
+            'url' => get_permalink($post_id),
+            'current' => [
+                'title' => (string) get_post_meta($post_id, $backup['keys']['title'], true),
+                'description' => (string) get_post_meta($post_id, $backup['keys']['description'], true),
+            ],
+            'proposed' => [
+                'title' => (string) $backup['values']['title'],
+                'description' => (string) $backup['values']['description'],
+            ],
+            'backup_created_at' => isset($backup['created_at']) ? $backup['created_at'] : null,
+            'note' => 'Read-only rollback preview. No metadata has been changed.',
+        ]);
+    }
+
     private static function rollback($request) {
         $backup_id = sanitize_text_field((string) $request->get_param('backup_id'));
         $option_key = 'zaintok_repair_backup_' . $backup_id;
         $backup = get_option($option_key);
-        if (!is_array($backup) || empty($backup['post_id']) || empty($backup['keys'])) {
+        if (!wp_is_uuid($backup_id) || !is_array($backup) || empty($backup['post_id']) || empty($backup['keys']) || empty($backup['values'])) {
             return new WP_Error('zaintok_backup_missing', 'Backup was not found.', ['status' => 404]);
         }
+        if (!empty($backup['rolled_back_at'])) return new WP_Error('zaintok_backup_used', 'This backup has already been rolled back.', ['status' => 409]);
         $post_id = (int) $backup['post_id'];
         update_post_meta($post_id, $backup['keys']['title'], $backup['values']['title']);
         update_post_meta($post_id, $backup['keys']['description'], $backup['values']['description']);
         $verified = (string) get_post_meta($post_id, $backup['keys']['title'], true) === (string) $backup['values']['title']
             && (string) get_post_meta($post_id, $backup['keys']['description'], true) === (string) $backup['values']['description'];
         if (!$verified) return new WP_Error('zaintok_rollback_verify_failed', 'Rollback was attempted but read-back verification failed. Manual review is required.', ['status' => 500]);
-        return rest_ensure_response(['rolled_back' => true, 'verified' => true, 'post_id' => $post_id, 'url' => get_permalink($post_id)]);
+        $backup['rolled_back_at'] = gmdate('c');
+        update_option($option_key, $backup, false);
+        return rest_ensure_response(['rolled_back' => true, 'verified' => true, 'backup_id' => $backup_id, 'post_id' => $post_id, 'url' => get_permalink($post_id)]);
     }
 }
 Zaintok_Safe_Repair_Bridge::init();
