@@ -110,7 +110,7 @@ async function getAuditResource(start: URL, origin: string) {
     validateUrl(current.toString());
     if (current.origin !== origin) throw new Error("Audit resource redirect left the website origin.");
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 2500);
+    const timer = setTimeout(() => controller.abort(), 8000);
     try {
       const response = await fetch(current.toString(), {
         redirect: "manual",
@@ -242,6 +242,7 @@ export const onRequestPost = async ({request}: PagesContext) => {
         visited.add(resolvedUrl);
         const type = response.headers.get("content-type") || "";
         const item: any = {url:resolvedUrl, requestedUrl:currentString, finalUrl:resolvedUrl, status:response.status, title:"", description:"", h1Count:0, h2Count:0, internalLinks:0, checks:[], linkUrls:[]};
+        if (pages.length === 0) homepageDiagnostics.homepage = {requestedUrl:currentString,finalUrl:resolvedUrl,status:response.status,contentType:type,attempts,htmlCharacters:0,anchorTags:0,extractedInternalLinks:0,titleFound:false,h1Count:0,htmlLooksLikeChallenge:false};
         if (!response.ok) {
           const transient = [408, 425, 429, 500, 502, 503, 504].includes(response.status);
           const detail = response.status === 503
@@ -267,7 +268,7 @@ export const onRequestPost = async ({request}: PagesContext) => {
         const h1s = [...html.matchAll(/<h1\b[^>]*>([\s\S]*?)<\/h1>/gi)].map(m=>textOf(m[1])).filter(Boolean);
         const h2s = [...html.matchAll(/<h2\b[^>]*>([\s\S]*?)<\/h2>/gi)].map(m=>textOf(m[1])).filter(Boolean);
         const links = extractLinks(html, finalUrl, origin);
-        if (pages.length === 0) homepageDiagnostics.homepage = {requestedUrl:currentString,finalUrl:resolvedUrl,status:response.status,contentType:type,htmlCharacters:html.length,anchorTags:(html.match(/<(?:a|area)\\b/gi)||[]).length,extractedInternalLinks:links.length,titleFound:!!title,h1Count:h1s.length,htmlLooksLikeChallenge:/cloudflare|captcha|security check|just a moment|access denied/i.test(html.slice(0,12000))};
+        if (pages.length === 0) homepageDiagnostics.homepage = {requestedUrl:currentString,finalUrl:resolvedUrl,status:response.status,contentType:type,htmlCharacters:html.length,anchorTags:(html.match(/<(?:a|area)\b/gi)||[]).length,extractedInternalLinks:links.length,titleFound:!!title,h1Count:h1s.length,htmlLooksLikeChallenge:/cloudflare|captcha|security check|just a moment|access denied/i.test(html.slice(0,12000))};
         const canonicalTag = (html.match(/<link\b[^>]*>/gi) || []).find((tag:string) => /\brel\s*=\s*["'][^"']*canonical[^"']*["']/i.test(tag)) || "";
         const canonicalHref = canonicalTag.match(/\bhref\s*=\s*["']([^"']+)["']/i)?.[1] || "";
         const robotsMeta = meta(html,"robots");
