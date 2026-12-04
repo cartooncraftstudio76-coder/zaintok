@@ -88,17 +88,17 @@ function meta(html: string, key: string) {
 function extractLinks(html: string, base: URL, origin: string): string[] {
   const found = new Set<string>();
   // Accept quoted and unquoted href values; WordPress themes and builders do not all serialize attributes identically.
-  for (const tag of html.matchAll(/<(?:a|area)\\b[^>]*>/gi)) {
-    const hrefMatch = tag[0].match(/\\bhref\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s>]+))/i);
+  for (const tag of html.matchAll(/<(?:a|area)\b[^>]*>/gi)) {
+    const hrefMatch = tag[0].match(/\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i);
     const rawHref = hrefMatch?.[1] ?? hrefMatch?.[2] ?? hrefMatch?.[3];
     if (!rawHref) continue;
     try {
       const u = new URL(decode(rawHref.trim()), base);
       if (u.origin !== origin || !["http:","https:"].includes(u.protocol)) continue;
-      if (/\\.(?:jpg|jpeg|png|gif|webp|svg|pdf|zip|mp4|mp3|css|js|xml|json|ico|woff2?)(?:$|\\?)/i.test(u.pathname)) continue;
+      if (/\.(?:jpg|jpeg|png|gif|webp|svg|pdf|zip|mp4|mp3|css|js|xml|json|ico|woff2?)(?:$|\?)/i.test(u.pathname)) continue;
       u.hash = "";
       u.search = "";
-      if (u.pathname.length > 1) u.pathname = u.pathname.replace(/\\/$/,"");
+      if (u.pathname.length > 1) u.pathname = u.pathname.replace(/\/$/,"");
       found.add(u.toString());
     } catch {}
   }
