@@ -175,6 +175,7 @@ export const onRequestPost = async ({request}: PagesContext) => {
     const pages: any[] = [];
     const brokenLinks: any[] = [];
     let discovered = 0;
+    let budgetReached = false;
 
     const robotsUrl = new URL("/robots.txt", start);
     let robotsText = "";
@@ -301,8 +302,8 @@ export const onRequestPost = async ({request}: PagesContext) => {
         item.robots = {meta:robotsMeta,googlebot:googlebotMeta,xRobotsTag,noindex,nofollow};
         item.imageCount = images.length;
         item.imagesMissingAlt = missingAlt;
-        item.checks.push({id:"title",status:!title?"error":title.length<10||title.length>60?"warning":"pass",label:"Title",detail:!title?"Missing page title.":`Title found (${title.length} characters).`});
-        item.checks.push({id:"description",status:!description?"error":description.length<70||description.length>160?"warning":"pass",label:"Meta description",detail:!description?"Missing meta description.":`Description found (${description.length} characters).`});
+        item.checks.push({id:"title",status:!title?"error":"pass",label:"Title",detail:!title?"Missing page title.":`Title found (${title.length} characters).`});
+        item.checks.push({id:"description",status:!description?"error":"pass",label:"Meta description",detail:!description?"Missing meta description.":`Description found (${description.length} characters).`});
         item.checks.push({id:"title-length",status:!title?"error":title.length<30||title.length>60?"warning":"pass",label:"SEO title length",detail:`Title contains ${title.length} characters (recommended: about 30–60).`});
         item.checks.push({id:"description-length",status:!description?"error":description.length<70||description.length>160?"warning":"pass",label:"Meta description length",detail:`Description contains ${description.length} characters (recommended: about 70–160).`});
         item.checks.push({id:"h1",status:h1s.length===0?"error":h1s.length>1?"warning":"pass",label:"H1 heading",detail:h1s.length===0?"No H1 heading found.":`${h1s.length} H1 heading(s) found.`});
@@ -320,6 +321,7 @@ export const onRequestPost = async ({request}: PagesContext) => {
       } catch (e) {
         const message = e instanceof Error ? e.message : "Could not fetch this page.";
         if (message === "CRAWL_REQUEST_BUDGET_REACHED") {
+          budgetReached = true;
           visited.delete(currentString);
           break;
         }
@@ -419,8 +421,8 @@ export const onRequestPost = async ({request}: PagesContext) => {
       brokenPages:brokenLinks.length,
       totalChecks:allChecks.length
     };
-    const hasMore = queue.length > 0;
-    return Response.json({url:origin,scannedAt:new Date().toISOString(),limit,summary,pages,brokenLinks,linkAnalysis,indexability,hasMore,requestBudget:{used:requestBudget.used,limit:requestBudget.limit},note:"Crawls the public website from its homepage, same-origin HTML links and sitemap URLs discovered in robots.txt or the default sitemap. Each run is capped by both the 50-page limit and a safe outbound-request budget to avoid Cloudflare Worker subrequest failures. If the request budget is reached, the crawl stops safely and reports whether undiscovered work remained; a later run starts a fresh crawl. This is a technical audit, not a ranking prediction."},{headers:{"Cache-Control":"no-store"}});
+    const hasMore = queue.length > 0 || budgetReached;
+    return Response.json({url:origin,scannedAt:new Date().toISOString(),limit,summary,pages,brokenLinks,linkAnalysis,indexability,hasMore,budgetReached,requestBudget:{used:requestBudget.used,limit:requestBudget.limit},note:"Crawls the public website from its homepage, same-origin HTML links and sitemap URLs discovered in robots.txt or the default sitemap. Each run is capped by both the 50-page limit and a safe outbound-request budget to avoid Cloudflare Worker subrequest failures. If the request budget is reached, the crawl stops safely and reports whether undiscovered work remained; a later run starts a fresh crawl. This is a technical audit, not a ranking prediction."},{headers:{"Cache-Control":"no-store"}});
   } catch(e) {
     return Response.json({error:e instanceof Error?e.message:"Crawler failed."},{status:400});
   }
