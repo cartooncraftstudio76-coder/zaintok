@@ -149,6 +149,8 @@ export const onRequestPost = async ({request}: PagesContext) => {
     const start = validateUrl(body.url.trim());
     const origin = start.origin;
     const limit = Math.min(MAX_PAGES, Math.max(1, Math.floor(Number(body.maxPages) || MAX_PAGES)));
+    // Users sometimes paste the WordPress dashboard URL. Audit the public site, never /wp-admin/.
+    if (/^\/wp-admin(?:\/|$)/i.test(start.pathname) || /^\/wp-login\.php$/i.test(start.pathname)) start.pathname = "/";
     start.hash = ""; start.search = "";
     const queue = [start.toString()];
     const queued = new Set(queue);
@@ -388,7 +390,7 @@ export const onRequestPost = async ({request}: PagesContext) => {
       brokenPages:brokenLinks.length,
       totalChecks:allChecks.length
     };
-    return Response.json({url:origin,scannedAt:new Date().toISOString(),limit,summary,pages,brokenLinks,linkAnalysis,indexability,hasMore:queue.length>0,note:"Crawls same-origin HTML links and sitemap URLs discovered in robots.txt or the default sitemap. Maximum 50 pages per run. This is a technical audit, not a ranking prediction."},{headers:{"Cache-Control":"no-store"}});
+    return Response.json({url:origin,scannedAt:new Date().toISOString(),limit,summary,pages,brokenLinks,linkAnalysis,indexability,hasMore:queue.length>0,note:"Crawls the public website from its homepage, same-origin HTML links and sitemap URLs discovered in robots.txt or the default sitemap. WordPress dashboard/login URLs are normalized to the public homepage. Maximum 50 pages per run. This is a technical audit, not a ranking prediction."},{headers:{"Cache-Control":"no-store"}});
   } catch(e) {
     return Response.json({error:e instanceof Error?e.message:"Crawler failed."},{status:400});
   }
