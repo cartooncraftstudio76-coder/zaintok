@@ -158,6 +158,55 @@ export const onRequestPost = async ({request}: PagesContext) => {
     const brokenLinks: any[] = [];
     let discovered = 0;
 
+    const robotsUrl = new URL("/robots.txt", start);
+    let robotsText = "";
+    let robotsStatus = 0;
+    try {
+      const {response,text} = await getAuditResource(robotsUrl, origin);
+      robotsStatus = response.status;
+      if (response.ok) robotsText = text.slice(0, 250_000);
+    } catch {}
+    const sitemapCandidates = new Set<string>([new URL("/sitemap.xml", start).toString()]);
+    for (const match of robotsText.matchAll(/^\s*Sitemap:\s*(\S+)/gim)) {
+      try {
+        const sitemap = validateUrl(new URL(match[1], start).toString());
+        if (sitemap.origin === origin) sitemapCandidates.add(sitemap.toString());
+      } catch {}
+    }
+    const sitemapEntries:string[] = [];
+    const sitemapSeen = new Set<string>();
+    const sitemapErrors:string[] = [];
+    const sitemapQueue = [...sitemapCandidates];
+    while (sitemapQueue.length && sitemapSeen.size < 4 && sitemapEntries.length < MAX_SITEMAP_URLS) {
+      const sitemapUrl = sitemapQueue.shift()!;
+      if (sitemapSeen.has(sitemapUrl)) continue;
+      sitemapSeen.add(sitemapUrl);
+      try {
+        const {response,text} = await getAuditResource(validateUrl(sitemapUrl), origin);
+        if (!response.ok) { sitemapErrors.push(`${sitemapUrl} returned HTTP ${response.status}`); continue; }
+        const xml = text;
+        const locs = [...xml.matchAll(/<loc>\s*([\s\S]*?)\s*<\/loc>/gi)].map((m:any)=>decode(m[1].trim()));
+        const isIndex = /<sitemapindex\b/i.test(xml);
+        for (const loc of locs) {
+          try {
+            const parsed = validateUrl(new URL(loc, sitemapUrl).toString());
+            if (parsed.origin !== origin) continue;
+            parsed.hash = ""; parsed.search = "";
+            if (parsed.pathname.length > 1 && parsed.pathname.endsWith("/")) parsed.pathname = parsed.pathname.slice(0,-1);
+            if (isIndex) { if (!sitemapSeen.has(parsed.toString()) && sitemapQueue.length < 4) sitemapQueue.push(parsed.toString()); }
+            else if (sitemapEntries.length < MAX_SITEMAP_URLS) sitemapEntries.push(parsed.toString());
+          } catch {}
+        }
+      } catch (error) {
+        sitemapErrors.push(`${sitemapUrl}: ${error instanceof Error ? error.message : "fetch failed"}`);
+      }
+    }
+    // Seed the crawl queue with same-origin URLs discovered in robots.txt/sitemaps.
+    for (const sitemapEntry of sitemapEntries) {
+      if (!queued.has(sitemapEntry) && !visited.has(sitemapEntry) && queued.size < 5000) {
+        queued.add(sitemapEntry); queue.push(sitemapEntry); discovered++;
+      }
+    }
     while (queue.length && pages.length < limit) {
       const currentString = queue.shift()!;
       if (visited.has(currentString)) continue;
@@ -247,49 +296,6 @@ export const onRequestPost = async ({request}: PagesContext) => {
         const temporary = message.startsWith("Temporary fetch failure");
         pages.push({url:currentString,finalUrl:currentString,status:0,title:"",description:"",h1Count:0,internalLinks:0,checks:[{id:temporary ? "fetch-transient" : "fetch",status:temporary ? "warning" : "error",label:temporary ? "Temporary fetch failure" : "Page fetch",detail:message,classification:temporary ? "temporary" : "fetch-error"}]});
         if (!temporary) brokenLinks.push({url:currentString,status:0});
-      }
-    }
-    const robotsUrl = new URL("/robots.txt", start);
-    let robotsText = "";
-    let robotsStatus = 0;
-    try {
-      const {response,text} = await getAuditResource(robotsUrl, origin);
-      robotsStatus = response.status;
-      if (response.ok) robotsText = text.slice(0, 250_000);
-    } catch {}
-    const sitemapCandidates = new Set<string>([new URL("/sitemap.xml", start).toString()]);
-    for (const match of robotsText.matchAll(/^\s*Sitemap:\s*(\S+)/gim)) {
-      try {
-        const sitemap = validateUrl(new URL(match[1], start).toString());
-        if (sitemap.origin === origin) sitemapCandidates.add(sitemap.toString());
-      } catch {}
-    }
-    const sitemapEntries:string[] = [];
-    const sitemapSeen = new Set<string>();
-    const sitemapErrors:string[] = [];
-    const sitemapQueue = [...sitemapCandidates];
-    while (sitemapQueue.length && sitemapSeen.size < 4 && sitemapEntries.length < MAX_SITEMAP_URLS) {
-      const sitemapUrl = sitemapQueue.shift()!;
-      if (sitemapSeen.has(sitemapUrl)) continue;
-      sitemapSeen.add(sitemapUrl);
-      try {
-        const {response,text} = await getAuditResource(validateUrl(sitemapUrl), origin);
-        if (!response.ok) { sitemapErrors.push(`${sitemapUrl} returned HTTP ${response.status}`); continue; }
-        const xml = text;
-        const locs = [...xml.matchAll(/<loc>\s*([\s\S]*?)\s*<\/loc>/gi)].map((m:any)=>decode(m[1].trim()));
-        const isIndex = /<sitemapindex\b/i.test(xml);
-        for (const loc of locs) {
-          try {
-            const parsed = validateUrl(new URL(loc, sitemapUrl).toString());
-            if (parsed.origin !== origin) continue;
-            parsed.hash = ""; parsed.search = "";
-            if (parsed.pathname.length > 1 && parsed.pathname.endsWith("/")) parsed.pathname = parsed.pathname.slice(0,-1);
-            if (isIndex) { if (!sitemapSeen.has(parsed.toString()) && sitemapQueue.length < 4) sitemapQueue.push(parsed.toString()); }
-            else if (sitemapEntries.length < MAX_SITEMAP_URLS) sitemapEntries.push(parsed.toString());
-          } catch {}
-        }
-      } catch (error) {
-        sitemapErrors.push(`${sitemapUrl}: ${error instanceof Error ? error.message : "fetch failed"}`);
       }
     }
     const crawledUrlSet = new Set(pages.map((page:any)=>page.url));
@@ -382,7 +388,7 @@ export const onRequestPost = async ({request}: PagesContext) => {
       brokenPages:brokenLinks.length,
       totalChecks:allChecks.length
     };
-    return Response.json({url:origin,scannedAt:new Date().toISOString(),limit,summary,pages,brokenLinks,linkAnalysis,indexability,hasMore:queue.length>0,note:"Crawls same-origin HTML links only. Maximum 50 pages per run. This is a technical audit, not a ranking prediction."},{headers:{"Cache-Control":"no-store"}});
+    return Response.json({url:origin,scannedAt:new Date().toISOString(),limit,summary,pages,brokenLinks,linkAnalysis,indexability,hasMore:queue.length>0,note:"Crawls same-origin HTML links and sitemap URLs discovered in robots.txt or the default sitemap. Maximum 50 pages per run. This is a technical audit, not a ranking prediction."},{headers:{"Cache-Control":"no-store"}});
   } catch(e) {
     return Response.json({error:e instanceof Error?e.message:"Crawler failed."},{status:400});
   }
