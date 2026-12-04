@@ -4,6 +4,14 @@ const MAX_PAGES = 50;
 const MAX_HTML_BYTES = 1_000_000;
 const MAX_SITEMAP_URLS = 1000;
 const TIMEOUT_MS = 10_000;
+// Cloudflare Workers Free allows a limited number of outbound subrequests per invocation.
+// Keep a safety margin for redirects/retries instead of letting the platform abort the Worker.
+const MAX_SUBREQUESTS = 48;
+type RequestBudget = { used: number; limit: number };
+function consumeRequest(budget: RequestBudget) {
+  if (budget.used >= budget.limit) throw new Error("CRAWL_REQUEST_BUDGET_REACHED");
+  budget.used++;
+}
 
 function blockedHost(hostname: string): boolean {
   const host = hostname.toLowerCase().replace(/^\[|\]$/g, "");
@@ -29,7 +37,7 @@ function validateUrl(value: string): URL {
 const RETRYABLE_STATUS = new Set([408, 425, 429, 500, 502, 503, 504]);
 const MAX_FETCH_ATTEMPTS = 3;
 
-async function getPage(start: URL, origin: string) {
+async function getPage(start: URL, origin: string, budget: RequestBudget) {
   let current = new URL(start);
   let attemptsUsed = 0;
   for (let hop = 0; hop <= 3; hop++) {
@@ -42,6 +50,7 @@ async function getPage(start: URL, origin: string) {
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
       try {
+        consumeRequest(budget);
         response = await fetch(current.toString(), {
           redirect: "manual", signal: controller.signal,
           headers: { "User-Agent": "ZaintokCrawler/0.2", "Accept": "text/html,application/xhtml+xml,*/*;q=0.4" }
@@ -104,7 +113,7 @@ function extractLinks(html: string, base: URL, origin: string): string[] {
   }
   return [...found];
 }
-async function getAuditResource(start: URL, origin: string) {
+async function getAuditResource(start: URL, origin: string, budget: RequestBudget) {
   let current = new URL(start);
   for (let hop = 0; hop <= 3; hop++) {
     validateUrl(current.toString());
@@ -112,6 +121,7 @@ async function getAuditResource(start: URL, origin: string) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 8000);
     try {
+      consumeRequest(budget);
       const response = await fetch(current.toString(), {
         redirect: "manual",
         signal: controller.signal,
@@ -152,6 +162,7 @@ export const onRequestPost = async ({request}: PagesContext) => {
     if (typeof body.url !== "string" || body.url.length > 2048) return Response.json({error:"Enter a valid website URL."},{status:400});
     const start = validateUrl(body.url.trim());
     const origin = start.origin;
+    const requestBudget: RequestBudget = { used: 0, limit: MAX_SUBREQUESTS };
     const limit = Math.min(MAX_PAGES, Math.max(1, Math.floor(Number(body.maxPages) || MAX_PAGES)));
     // Users sometimes paste the WordPress dashboard URL. Audit the public site, never /wp-admin/.
     if (/^\/wp-admin(?:\/|$)/i.test(start.pathname) || /^\/wp-login\.php$/i.test(start.pathname)) start.pathname = "/";
@@ -168,7 +179,7 @@ export const onRequestPost = async ({request}: PagesContext) => {
     let robotsText = "";
     let robotsStatus = 0;
     try {
-      const {response,text} = await getAuditResource(robotsUrl, origin);
+      const {response,text} = await getAuditResource(robotsUrl, origin, requestBudget);
       robotsStatus = response.status;
       if (response.ok) robotsText = text.slice(0, 250_000);
     } catch {}
@@ -190,7 +201,7 @@ export const onRequestPost = async ({request}: PagesContext) => {
       if (sitemapSeen.has(sitemapUrl)) continue;
       sitemapSeen.add(sitemapUrl);
       try {
-        const {response,text} = await getAuditResource(validateUrl(sitemapUrl), origin);
+        const {response,text} = await getAuditResource(validateUrl(sitemapUrl), origin, requestBudget);
         if (!response.ok) { sitemapErrors.push(`${sitemapUrl} returned HTTP ${response.status}`); sitemapDiagnostics.push({url:sitemapUrl,status:response.status,contentType:response.headers.get("content-type")||"",bytes:text.length,locCount:0,error:"Non-success HTTP response"}); continue; }
         const xml = text;
         const locs = [...xml.matchAll(/<loc>\s*([\s\S]*?)\s*<\/loc>/gi)].map((m:any)=>decode(m[1].trim()));
@@ -228,7 +239,7 @@ export const onRequestPost = async ({request}: PagesContext) => {
 
       const isHomepageRequest = currentString === start.toString();
       try {
-        const {response, finalUrl, attempts} = await getPage(pageUrl, origin);
+        const {response, finalUrl, attempts} = await getPage(pageUrl, origin, requestBudget);
         // Normalize the redirect destination the same way discovered links are normalized.
         // This prevents .html aliases, query variants, and trailing-slash variants being recrawled.
         const normalizedFinalUrl = new URL(finalUrl.toString());
@@ -307,6 +318,10 @@ export const onRequestPost = async ({request}: PagesContext) => {
         }
       } catch (e) {
         const message = e instanceof Error ? e.message : "Could not fetch this page.";
+        if (message === "CRAWL_REQUEST_BUDGET_REACHED") {
+          visited.delete(currentString);
+          break;
+        }
         const temporary = message.startsWith("Temporary fetch failure");
         pages.push({url:currentString,finalUrl:currentString,status:0,title:"",description:"",h1Count:0,internalLinks:0,checks:[{id:temporary ? "fetch-transient" : "fetch",status:temporary ? "warning" : "error",label:temporary ? "Temporary fetch failure" : "Page fetch",detail:message,classification:temporary ? "temporary" : "fetch-error"}]});
         if (!temporary) brokenLinks.push({url:currentString,status:0});
@@ -403,7 +418,8 @@ export const onRequestPost = async ({request}: PagesContext) => {
       brokenPages:brokenLinks.length,
       totalChecks:allChecks.length
     };
-    return Response.json({url:origin,scannedAt:new Date().toISOString(),limit,summary,pages,brokenLinks,linkAnalysis,indexability,hasMore:queue.length>0,note:"Crawls the public website from its homepage, same-origin HTML links and sitemap URLs discovered in robots.txt or the default sitemap. WordPress dashboard/login URLs are normalized to the public homepage. Maximum 50 pages per run. This is a technical audit, not a ranking prediction."},{headers:{"Cache-Control":"no-store"}});
+    const hasMore = queue.length > 0;
+    return Response.json({url:origin,scannedAt:new Date().toISOString(),limit,summary,pages,brokenLinks,linkAnalysis,indexability,hasMore,requestBudget:{used:requestBudget.used,limit:requestBudget.limit},note:"Crawls the public website from its homepage, same-origin HTML links and sitemap URLs discovered in robots.txt or the default sitemap. Each run is capped by both the 50-page limit and a safe outbound-request budget to avoid Cloudflare Worker subrequest failures. Remaining URLs are left pending when either limit is reached. This is a technical audit, not a ranking prediction."},{headers:{"Cache-Control":"no-store"}});
   } catch(e) {
     return Response.json({error:e instanceof Error?e.message:"Crawler failed."},{status:400});
   }
