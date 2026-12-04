@@ -182,6 +182,8 @@ export const onRequestPost = async ({request}: PagesContext) => {
     const sitemapEntries:string[] = [];
     const sitemapSeen = new Set<string>();
     const sitemapErrors:string[] = [];
+    const sitemapDiagnostics:any[] = [];
+    const homepageDiagnostics:any = { robotsStatus, robotsBytes: robotsText.length, sitemapCandidates: [...sitemapCandidates], sitemapFiles: sitemapDiagnostics, homepage: null };
     const sitemapQueue = [...sitemapCandidates];
     while (sitemapQueue.length && sitemapSeen.size < 4 && sitemapEntries.length < MAX_SITEMAP_URLS) {
       const sitemapUrl = sitemapQueue.shift()!;
@@ -189,9 +191,10 @@ export const onRequestPost = async ({request}: PagesContext) => {
       sitemapSeen.add(sitemapUrl);
       try {
         const {response,text} = await getAuditResource(validateUrl(sitemapUrl), origin);
-        if (!response.ok) { sitemapErrors.push(`${sitemapUrl} returned HTTP ${response.status}`); continue; }
+        if (!response.ok) { sitemapErrors.push(`${sitemapUrl} returned HTTP ${response.status}`); sitemapDiagnostics.push({url:sitemapUrl,status:response.status,contentType:response.headers.get("content-type")||"",bytes:text.length,locCount:0,error:"Non-success HTTP response"}); continue; }
         const xml = text;
         const locs = [...xml.matchAll(/<loc>\s*([\s\S]*?)\s*<\/loc>/gi)].map((m:any)=>decode(m[1].trim()));
+        sitemapDiagnostics.push({url:sitemapUrl,status:response.status,contentType:response.headers.get("content-type")||"",bytes:text.length,locCount:locs.length,isIndex:/<sitemapindex\b/i.test(xml)});
         const isIndex = /<sitemapindex\b/i.test(xml);
         for (const loc of locs) {
           try {
@@ -204,7 +207,9 @@ export const onRequestPost = async ({request}: PagesContext) => {
           } catch {}
         }
       } catch (error) {
-        sitemapErrors.push(`${sitemapUrl}: ${error instanceof Error ? error.message : "fetch failed"}`);
+        const message = error instanceof Error ? error.message : "fetch failed";
+        sitemapErrors.push(`${sitemapUrl}: ${message}`);
+        sitemapDiagnostics.push({url:sitemapUrl,status:0,contentType:"",bytes:0,locCount:0,error:message});
       }
     }
     // Seed the crawl queue with same-origin URLs discovered in robots.txt/sitemaps.
@@ -262,6 +267,7 @@ export const onRequestPost = async ({request}: PagesContext) => {
         const h1s = [...html.matchAll(/<h1\b[^>]*>([\s\S]*?)<\/h1>/gi)].map(m=>textOf(m[1])).filter(Boolean);
         const h2s = [...html.matchAll(/<h2\b[^>]*>([\s\S]*?)<\/h2>/gi)].map(m=>textOf(m[1])).filter(Boolean);
         const links = extractLinks(html, finalUrl, origin);
+        if (pages.length === 0) homepageDiagnostics.homepage = {requestedUrl:currentString,finalUrl:resolvedUrl,status:response.status,contentType:type,htmlCharacters:html.length,anchorTags:(html.match(/<(?:a|area)\\b/gi)||[]).length,extractedInternalLinks:links.length,titleFound:!!title,h1Count:h1s.length,htmlLooksLikeChallenge:/cloudflare|captcha|security check|just a moment|access denied/i.test(html.slice(0,12000))};
         const canonicalTag = (html.match(/<link\b[^>]*>/gi) || []).find((tag:string) => /\brel\s*=\s*["'][^"']*canonical[^"']*["']/i.test(tag)) || "";
         const canonicalHref = canonicalTag.match(/\bhref\s*=\s*["']([^"']+)["']/i)?.[1] || "";
         const robotsMeta = meta(html,"robots");
@@ -330,7 +336,8 @@ export const onRequestPost = async ({request}: PagesContext) => {
     const sitemapNotCrawled = [...sitemapSet].filter(url=>!crawledSet.has(url)).slice(0,100).map(url=>({url}));
     const indexability = {
       robotsTxt:{url:robotsUrl.toString(),status:robotsStatus,found:robotsStatus>=200 && robotsStatus<300,sitemapDirectives:sitemapCandidates.size-1},
-      sitemap:{found:sitemapEntries.length>0,urlCount:sitemapEntries.length,filesChecked:sitemapSeen.size,errors:sitemapErrors},
+      sitemap:{found:sitemapEntries.length>0,urlCount:sitemapEntries.length,filesChecked:sitemapSeen.size,errors:sitemapErrors,diagnostics:sitemapDiagnostics},
+      diagnostics:homepageDiagnostics,
       crawledPagesMissingFromSitemap:missingFromSitemap,
       sitemapUrlsNotCrawled:sitemapNotCrawled,
       pagesWithNoindex:pages.filter((page:any)=>page.robots?.noindex).map((page:any)=>({url:page.url,robots:page.robots})),
