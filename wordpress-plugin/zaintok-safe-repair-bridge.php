@@ -13,6 +13,70 @@ final class Zaintok_Safe_Repair_Bridge {
 
     public static function init() {
         add_action('rest_api_init', [__CLASS__, 'register_routes']);
+        add_action('admin_menu', [__CLASS__, 'admin_menu']);
+    }
+
+    public static function admin_menu() {
+        add_options_page('Zaintok Connection', 'Zaintok Connection', 'manage_options', 'zaintok-connection', [__CLASS__, 'settings_page']);
+    }
+
+    public static function settings_page() {
+        if (!current_user_can('manage_options')) return;
+        $endpoint = esc_url_raw((string) get_option('zaintok_agent_endpoint', ''));
+        $secret = (string) get_option('zaintok_agent_secret', '');
+        $notice = '';
+        if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['zaintok_agent_save'])) {
+            check_admin_referer('zaintok_agent_save');
+            $new_endpoint = isset($_POST['zaintok_agent_endpoint']) ? esc_url_raw(trim(wp_unslash($_POST['zaintok_agent_endpoint']))) : '';
+            $new_secret = isset($_POST['zaintok_agent_secret']) ? trim((string) wp_unslash($_POST['zaintok_agent_secret'])) : '';
+            $parsed = wp_parse_url($new_endpoint);
+            if (!$parsed || empty($parsed['scheme']) || $parsed['scheme'] !== 'https' || empty($parsed['host']) || !empty($parsed['user']) || !empty($parsed['pass']) || !empty($parsed['port']) || strlen($new_secret) < 32) {
+                $notice = 'Enter the HTTPS Zaintok handshake endpoint and the same signing secret (at least 32 characters).';
+            } else {
+                update_option('zaintok_agent_endpoint', $new_endpoint, false);
+                update_option('zaintok_agent_secret', $new_secret, false);
+                $endpoint = $new_endpoint;
+                $secret = $new_secret;
+                $notice = 'Settings saved. Use Test outbound connection to verify the handshake.';
+            }
+        }
+        if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['zaintok_agent_test'])) {
+            check_admin_referer('zaintok_agent_test');
+            $result = self::test_outbound_agent($endpoint, $secret);
+            $notice = is_wp_error($result) ? $result->get_error_message() : 'Connected: Zaintok authenticated this WordPress site. No content was changed.';
+        }
+        echo '<div class="wrap"><h1>Zaintok outbound connection</h1>';
+        if ($notice) echo '<div class="notice notice-info"><p>' . esc_html($notice) . '</p></div>';
+        echo '<p>This outbound test does not edit pages or SEO metadata. Use the same REPAIR_SIGNING_SECRET configured in Zaintok Cloudflare Pages.</p>';
+        echo '<form method="post">';
+        wp_nonce_field('zaintok_agent_save');
+        echo '<table class="form-table"><tr><th><label for="zaintok_agent_endpoint">Handshake endpoint</label></th><td><input class="regular-text" id="zaintok_agent_endpoint" name="zaintok_agent_endpoint" type="url" value="' . esc_attr($endpoint) . '" placeholder="https://YOUR-ZAINTOK.pages.dev/api/wordpress/agent/handshake" required></td></tr>';
+        echo '<tr><th><label for="zaintok_agent_secret">Signing secret</label></th><td><input class="regular-text" id="zaintok_agent_secret" name="zaintok_agent_secret" type="password" value="' . esc_attr($secret) . '" minlength="32" autocomplete="new-password" required><p class="description">Keep this secret private. It must match Zaintok REPAIR_SIGNING_SECRET.</p></td></tr></table>';
+        echo '<p><button class="button button-primary" name="zaintok_agent_save" value="1">Save connection</button></p></form>';
+        echo '<form method="post">';
+        wp_nonce_field('zaintok_agent_test');
+        echo '<p><button class="button" name="zaintok_agent_test" value="1">Test outbound connection</button></p></form></div>';
+    }
+
+    private static function test_outbound_agent($endpoint, $secret) {
+        if (!$endpoint || strlen($secret) < 32) return new WP_Error('zaintok_agent_not_configured', 'Save the HTTPS endpoint and matching signing secret first.');
+        $site = untrailingslashit(home_url('/'));
+        $timestamp = (string) time();
+        $signature = hash_hmac('sha256', $timestamp . "\\n" . strtolower($site), $secret);
+        $response = wp_remote_post($endpoint, [
+            'timeout' => 15,
+            'redirection' => 0,
+            'headers' => ['Content-Type' => 'application/json', 'Accept' => 'application/json', 'X-Zaintok-Timestamp' => $timestamp, 'X-Zaintok-Signature' => $signature],
+            'body' => wp_json_encode(['site_url' => $site]),
+        ]);
+        if (is_wp_error($response)) return new WP_Error('zaintok_agent_request_failed', 'Outbound HTTPS request failed: ' . $response->get_error_message());
+        $status = (int) wp_remote_retrieve_response_code($response);
+        $body = json_decode(wp_remote_retrieve_body($response), true);
+        if ($status !== 200 || !is_array($body) || empty($body['ok'])) {
+            $message = is_array($body) && !empty($body['error']) ? sanitize_text_field($body['error']) : 'Zaintok returned HTTP ' . $status . ' or a non-JSON response.';
+            return new WP_Error('zaintok_agent_rejected', $message);
+        }
+        return $body;
     }
 
     public static function register_routes() {
