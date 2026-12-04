@@ -87,14 +87,18 @@ function meta(html: string, key: string) {
 }
 function extractLinks(html: string, base: URL, origin: string): string[] {
   const found = new Set<string>();
-  for (const m of html.matchAll(/<a\b[^>]*href\s*=\s*["']([^"'\s]+)["']/gi)) {
+  // Accept quoted and unquoted href values; WordPress themes and builders do not all serialize attributes identically.
+  for (const tag of html.matchAll(/<(?:a|area)\\b[^>]*>/gi)) {
+    const hrefMatch = tag[0].match(/\\bhref\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s>]+))/i);
+    const rawHref = hrefMatch?.[1] ?? hrefMatch?.[2] ?? hrefMatch?.[3];
+    if (!rawHref) continue;
     try {
-      const u = new URL(decode(m[1]), base);
+      const u = new URL(decode(rawHref.trim()), base);
       if (u.origin !== origin || !["http:","https:"].includes(u.protocol)) continue;
-      if (/\.(?:jpg|jpeg|png|gif|webp|svg|pdf|zip|mp4|mp3|css|js|xml|json|ico|woff2?)(?:$|\?)/i.test(u.pathname)) continue;
+      if (/\\.(?:jpg|jpeg|png|gif|webp|svg|pdf|zip|mp4|mp3|css|js|xml|json|ico|woff2?)(?:$|\\?)/i.test(u.pathname)) continue;
       u.hash = "";
       u.search = "";
-      if (u.pathname.length > 1) u.pathname = u.pathname.replace(/\/$/,"");
+      if (u.pathname.length > 1) u.pathname = u.pathname.replace(/\\/$/,"");
       found.add(u.toString());
     } catch {}
   }
@@ -168,7 +172,7 @@ export const onRequestPost = async ({request}: PagesContext) => {
       robotsStatus = response.status;
       if (response.ok) robotsText = text.slice(0, 250_000);
     } catch {}
-    const sitemapCandidates = new Set<string>([new URL("/sitemap.xml", start).toString()]);
+    const sitemapCandidates = new Set<string>([new URL("/sitemap.xml", start).toString(), new URL("/sitemap_index.xml", start).toString(), new URL("/wp-sitemap.xml", start).toString()]);
     for (const match of robotsText.matchAll(/^\s*Sitemap:\s*(\S+)/gim)) {
       try {
         const sitemap = validateUrl(new URL(match[1], start).toString());
