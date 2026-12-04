@@ -57,6 +57,7 @@ async function getPage(start: URL, origin: string, budget: RequestBudget) {
         });
         lastError = null;
       } catch (error) {
+        if (error instanceof Error && error.message === "CRAWL_REQUEST_BUDGET_REACHED") throw error;
         lastError = error;
       } finally {
         clearTimeout(timer);
