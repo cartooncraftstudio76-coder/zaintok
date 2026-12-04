@@ -12,7 +12,7 @@ export const onRequestPost = async ({ request, env }: Context) => {
 
   const timestamp = request.headers.get("X-Zaintok-Timestamp") || "";
   const signature = request.headers.get("X-Zaintok-Signature") || "";
-  if (!/^\\d{10,13}$/.test(timestamp) || !/^[a-f0-9]{64}$/i.test(signature)) {
+  if (!/^\d{10,13}$/.test(timestamp) || !/^[a-f0-9]{64}$/i.test(signature)) {
     return json({ error: "Missing or invalid handshake authentication headers." }, 401);
   }
   const millis = timestamp.length === 10 ? Number(timestamp) * 1000 : Number(timestamp);
