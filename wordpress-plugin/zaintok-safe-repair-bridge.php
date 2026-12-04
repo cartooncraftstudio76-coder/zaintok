@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Zaintok Safe SEO Repair Bridge
  * Description: Authenticated REST bridge for Zaintok SEO metadata preview, backup, apply and rollback.
- * Version: 1.0.0
+ * Version: 1.1.0
  * Author: Zaintok
  */
 
@@ -53,7 +53,7 @@ final class Zaintok_Safe_Repair_Bridge {
         echo '<form method="post">';
         wp_nonce_field('zaintok_agent_save');
         echo '<table class="form-table"><tr><th><label for="zaintok_agent_endpoint">Handshake endpoint</label></th><td><input class="regular-text" id="zaintok_agent_endpoint" name="zaintok_agent_endpoint" type="url" value="' . esc_attr($endpoint) . '" placeholder="https://YOUR-ZAINTOK.pages.dev/api/wordpress/agent/handshake" required></td></tr>';
-        echo '<tr><th><label for="zaintok_agent_secret">Signing secret</label></th><td><input class="regular-text" id="zaintok_agent_secret" name="zaintok_agent_secret" type="password" value="" minlength="32" autocomplete="new-password"><p class="description">Keep this secret private. It must match Zaintok REPAIR_SIGNING_SECRET.</p></td></tr></table>';
+        echo '<tr><th><label for="zaintok_agent_secret">Signing secret</label></th><td><input class="regular-text" id="zaintok_agent_secret" name="zaintok_agent_secret" type="password" value="" minlength="32" autocomplete="new-password"><p class="description">Keep this secret private. It must match Zaintok WP_AGENT_SECRET.</p></td></tr></table>';
         echo '<p><button class="button button-primary" name="zaintok_agent_save" value="1">Save connection</button></p></form>';
         echo '<form method="post">';
         wp_nonce_field('zaintok_agent_test');
@@ -115,7 +115,7 @@ final class Zaintok_Safe_Repair_Bridge {
         return rest_ensure_response([
             'ok' => true,
             'plugin' => 'Zaintok Safe SEO Repair Bridge',
-            'version' => '1.0.0',
+            'version' => '1.1.0',
             'seo_plugin' => $seo_plugin,
             'can_edit_posts' => current_user_can('edit_posts'),
         ]);
