@@ -1,4 +1,4 @@
-type Env = { REPAIR_SIGNING_SECRET?: string };
+type Env = { WP_AGENT_SECRET?: string };
 type Context = { request: Request; env: Env };
 
 function json(data: unknown, status = 200) {
@@ -7,7 +7,7 @@ function json(data: unknown, status = 200) {
 
 export const onRequestPost = async ({ request, env }: Context) => {
   if (request.headers.get("Origin")) return json({ error: "Browser-origin requests are not accepted." }, 403);
-  const secret = env.REPAIR_SIGNING_SECRET?.trim() || "";
+  const secret = env.WP_AGENT_SECRET?.trim() || "";
   if (secret.length < 32) return json({ error: "Secure WordPress agent handshake is not configured on Zaintok." }, 503);
 
   const timestamp = request.headers.get("X-Zaintok-Timestamp") || "";
