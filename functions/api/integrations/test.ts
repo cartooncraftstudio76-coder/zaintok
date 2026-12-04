@@ -141,7 +141,10 @@ export const onRequestPost = async ({ request, env }: Context) => {
     }
     try {
       const site = validWordPressUrl(env.WP_SITE_URL);
-      const endpoint = new URL("/wp-json/wp/v2/users/me?context=edit", site);
+      // Verify the Zaintok bridge itself, not only WordPress core REST.
+      // This confirms that the plugin route is registered and the supplied account
+      // has permission to edit posts before the repair workspace is enabled.
+      const endpoint = new URL("/wp-json/zaintok/v1/status", site);
       const auth = btoa(unescape(encodeURIComponent(env.WP_USERNAME + ":" + env.WP_APP_PASSWORD)));
       const response = await timedFetch(endpoint.toString(), {
         headers: { Authorization: `Basic ${auth}`, Accept: "application/json", "User-Agent": "Zaintok-Integration-Check/1.0" }
@@ -150,7 +153,7 @@ export const onRequestPost = async ({ request, env }: Context) => {
         return json({
           ok: false,
           platform: "wordpress",
-          message: `WordPress REST API redirected (HTTP ${response.status}). Update WP_SITE_URL to the final canonical HTTPS address, then test again.`,
+          message: `Zaintok bridge REST endpoint redirected (HTTP ${response.status}). Update WP_SITE_URL to the final canonical HTTPS address, then test again.`,
           diagnostic: { status: response.status, redirect: "manual", finalUrl: response.url }
         }, 502);
       }
@@ -164,7 +167,7 @@ export const onRequestPost = async ({ request, env }: Context) => {
           platform: "wordpress",
           message: response.status === 401 || response.status === 403
             ? "WordPress rejected the credentials or the account lacks the required REST API access."
-            : `WordPress returned HTTP ${response.status}.`,
+            : `Zaintok bridge returned HTTP ${response.status}. Check that the Zaintok Safe SEO Repair Bridge plugin is active and its REST route is allowed.`,
           diagnostic: { status: response.status, contentType, finalUrl: response.url, responseFormat: data ? "json" : "non-json", serverMessage: data?.message || data?.code || undefined }
         }, 502);
       }
@@ -172,11 +175,14 @@ export const onRequestPost = async ({ request, env }: Context) => {
         return json({
           ok: false,
           platform: "wordpress",
-          message: `WordPress returned a non-JSON response (upstream HTTP ${response.status}; content-type: ${contentType}; final URL: ${(() => { try { const u = new URL(response.url); return u.origin + u.pathname; } catch { return "unavailable"; } })()}). A hosting firewall, security page, or redirect may be intercepting the REST API request.`,
+          message: `Zaintok bridge returned a non-JSON response (upstream HTTP ${response.status}; content-type: ${contentType}; final URL: ${(() => { try { const u = new URL(response.url); return u.origin + u.pathname; } catch { return "unavailable"; } })()}). The plugin route may be blocked by the hosting firewall, security layer, or a redirect.`,
           diagnostic: { status: response.status, contentType, finalUrl: response.url, responseFormat: "non-json" }
         }, 502);
       }
-      return json({ ok: true, platform: "wordpress", message: "WordPress credentials verified. No content was changed.", account: data.name || data.slug || "Authenticated user" });
+      if (data.ok !== true || data.plugin !== "Zaintok Safe SEO Repair Bridge") {
+        return json({ ok: false, platform: "wordpress", message: "The REST endpoint responded, but the Zaintok bridge did not identify itself correctly. Reinstall or update the bridge plugin.", diagnostic: { status: response.status, responseFormat: "json", bridgeDetected: false } }, 502);
+      }
+      return json({ ok: true, platform: "wordpress", message: "Zaintok bridge connected. WordPress REST route, authentication and edit permission verified. No content was changed.", bridge: data.plugin, version: data.version, seoPlugin: data.seo_plugin });
     } catch (error) {
       return json({ ok: false, platform: "wordpress", message: error instanceof Error ? error.message : "WordPress connection failed." }, 502);
     }
