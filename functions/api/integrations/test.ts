@@ -6,8 +6,11 @@ type Env = {
   GITHUB_TOKEN?: string;
   GITHUB_OWNER?: string;
   GITHUB_REPO?: string;
+  GITHUB_BRANCH?: string;
   CF_ACCOUNT_ID?: string;
   CF_API_TOKEN?: string;
+  CF_PAGES_PROJECT?: string;
+  REPAIR_SIGNING_SECRET?: string;
 };
 
 type Context = { request: Request; env: Env };
@@ -85,6 +88,33 @@ export const onRequestPost = async ({ request, env }: Context) => {
   let body: { platform?: string };
   try { body = await request.json() as { platform?: string }; }
   catch { return json({ error: "Invalid request body." }, 400); }
+
+  if (body.platform === "repair") {
+    const signingReady = Boolean(env.REPAIR_SIGNING_SECRET?.trim() && env.REPAIR_SIGNING_SECRET.trim().length >= 32);
+    const wordpressRequired = ["WP_SITE_URL", "WP_USERNAME", "WP_APP_PASSWORD"] as const;
+    const wordpressMissing = wordpressRequired.filter(name => !env[name]?.trim());
+    const wordpressMissingNames = wordpressMissing.map(name => name as string);
+    if (!signingReady) wordpressMissingNames.push("REPAIR_SIGNING_SECRET (minimum 32 characters)");
+    const branch = env.GITHUB_BRANCH?.trim() || "";
+    const pagesMissing = ["GITHUB_TOKEN", "GITHUB_OWNER", "GITHUB_REPO", "CF_ACCOUNT_ID", "CF_API_TOKEN", "CF_PAGES_PROJECT"]
+      .filter(name => !({GITHUB_TOKEN:env.GITHUB_TOKEN,GITHUB_OWNER:env.GITHUB_OWNER,GITHUB_REPO:env.GITHUB_REPO,CF_ACCOUNT_ID:env.CF_ACCOUNT_ID,CF_API_TOKEN:env.CF_API_TOKEN,CF_PAGES_PROJECT:env.CF_PAGES_PROJECT} as Record<string,string|undefined>)[name]?.trim());
+    if (!branch || ["main","master","production"].includes(branch.toLowerCase())) pagesMissing.push("GITHUB_BRANCH (dedicated non-production branch required)");
+    if (!signingReady) pagesMissing.push("REPAIR_SIGNING_SECRET (minimum 32 characters)");
+    const wordpressReady = wordpressMissingNames.length === 0;
+    const cloudflarePagesReady = pagesMissing.length === 0;
+    return json({
+      ok: wordpressReady || cloudflarePagesReady,
+      platform: "repair",
+      message: wordpressReady || cloudflarePagesReady
+        ? "At least one repair connector has the required server-side configuration. This check does not modify a website."
+        : "Repair execution is not ready yet. Add the missing server-side secrets shown below.",
+      readiness: {
+        approvalSigning: { configured: signingReady, minimumLength: 32 },
+        wordpress: { ready: wordpressReady, missingSecrets: wordpressMissingNames },
+        cloudflarePages: { ready: cloudflarePagesReady, missingSecrets: pagesMissing }
+      }
+    });
+  }
 
   if (body.platform === "wordpress") {
     const wpSecretStatus = {
