@@ -64,7 +64,7 @@ async function timedFetch(url: string, init: RequestInit = {}) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 10000);
   try {
-    return await fetch(url, { ...init, signal: controller.signal, redirect: "error" });
+    return await fetch(url, { ...init, signal: controller.signal, redirect: "manual" });
   } finally {
     clearTimeout(timer);
   }
@@ -116,6 +116,14 @@ export const onRequestPost = async ({ request, env }: Context) => {
       const response = await timedFetch(endpoint.toString(), {
         headers: { Authorization: `Basic ${auth}`, Accept: "application/json", "User-Agent": "Zaintok-Integration-Check/1.0" }
       });
+      if (response.status >= 300 && response.status < 400) {
+        return json({
+          ok: false,
+          platform: "wordpress",
+          message: `WordPress REST API redirected (HTTP ${response.status}). Update WP_SITE_URL to the final canonical HTTPS address, then test again.`,
+          diagnostic: { status: response.status, redirect: "manual", finalUrl: response.url }
+        }, 502);
+      }
       const contentType = response.headers.get("content-type") || "unknown";
       const responseText = await response.text();
       let data: { name?: string; slug?: string; message?: string; code?: string } | null = null;
