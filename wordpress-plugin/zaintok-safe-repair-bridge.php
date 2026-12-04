@@ -23,7 +23,7 @@ final class Zaintok_Safe_Repair_Bridge {
     public static function settings_page() {
         if (!current_user_can('manage_options')) return;
         $endpoint = esc_url_raw((string) get_option('zaintok_agent_endpoint', ''));
-        $secret = '';
+        $secret = (string) get_option('zaintok_agent_secret', '');
         $notice = '';
         if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['zaintok_agent_save'])) {
             check_admin_referer('zaintok_agent_save');
