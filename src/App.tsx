@@ -407,7 +407,7 @@ export default function App() {
                   {(crawlResult.indexability.sitemap.diagnostics || []).map((item:any)=><p key={item.url}><a href={item.url} target="_blank" rel="noopener noreferrer">{item.url}</a> · HTTP {item.status || '—'} · {item.bytes} bytes · {item.locCount} URLs {item.error ? '· '+item.error : ''}</p>)}
                 </div>
               </div>
-            </details>
+            </details>}
             <p className="scan-disclaimer">Sitemap comparison uses same-origin sitemap URLs parsed in this run (up to 1,000 entries). A URL missing from the sitemap is a review item, not automatically an indexing error.</p>
           </section>}
           <div className="crawl-page-list">{crawlResult.pages?.map((page: any) => <details className="crawl-page" key={page.url}>
