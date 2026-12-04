@@ -77,11 +77,11 @@ export const onRequestPost = async ({ request, env }: Context) => {
   const origin = request.headers.get("Origin");
   if (origin && origin !== new URL(request.url).origin) return json({ error: "Cross-origin request blocked." }, 403);
 
-  if (!env.INTEGRATION_ADMIN_KEY) {
+  if (!env.INTEGRATION_ADMIN_KEY?.trim()) {
     return json({ error: "Private integration testing is not enabled. Add INTEGRATION_ADMIN_KEY as a Cloudflare Pages secret first." }, 503);
   }
   const suppliedKey = request.headers.get("X-Zaintok-Admin-Key") || "";
-  if (!constantTimeEqual(suppliedKey, env.INTEGRATION_ADMIN_KEY)) {
+  if (!constantTimeEqual(suppliedKey.trim(), env.INTEGRATION_ADMIN_KEY.trim())) {
     return json({ error: "Access denied. The private integration key is missing or incorrect." }, 401);
   }
 
