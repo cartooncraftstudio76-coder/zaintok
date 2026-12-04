@@ -87,8 +87,27 @@ export const onRequestPost = async ({ request, env }: Context) => {
   catch { return json({ error: "Invalid request body." }, 400); }
 
   if (body.platform === "wordpress") {
-    if (!env.WP_SITE_URL || !env.WP_USERNAME || !env.WP_APP_PASSWORD) {
-      return json({ ok: false, platform: "wordpress", message: "Missing one or more WP_* server-side secrets." }, 400);
+    const wpSecretStatus = {
+      WP_SITE_URL: Boolean(env.WP_SITE_URL?.trim()),
+      WP_USERNAME: Boolean(env.WP_USERNAME?.trim()),
+      WP_APP_PASSWORD: Boolean(env.WP_APP_PASSWORD?.trim())
+    };
+    const missingWpSecrets = Object.entries(wpSecretStatus)
+      .filter(([, present]) => !present)
+      .map(([name]) => name);
+    if (missingWpSecrets.length > 0) {
+      return json({
+        ok: false,
+        platform: "wordpress",
+        message: "Cloudflare Pages Function runtime is missing one or more WordPress secrets.",
+        diagnostic: {
+          missingSecrets: missingWpSecrets,
+          receivedSecrets: Object.entries(wpSecretStatus)
+            .filter(([, present]) => present)
+            .map(([name]) => name),
+          environment: "runtime"
+        }
+      }, 400);
     }
     try {
       const site = validWordPressUrl(env.WP_SITE_URL);
