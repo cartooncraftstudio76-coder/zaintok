@@ -146,7 +146,7 @@ export const onRequestPost = async ({ request, env }: Context) => {
       // has permission to edit posts before the repair workspace is enabled.
       const endpoint = new URL("/wp-json/zaintok/v1/status", site);
       const auth = btoa(unescape(encodeURIComponent(env.WP_USERNAME + ":" + env.WP_APP_PASSWORD)));
-      const response = await timedFetch(endpoint.toString(), {
+      let response = await timedFetch(endpoint.toString(), {
         headers: { Authorization: `Basic ${auth}`, Accept: "application/json", "User-Agent": "Zaintok-Integration-Check/1.0" }
       });
       if (response.status >= 300 && response.status < 400) {
@@ -157,10 +157,28 @@ export const onRequestPost = async ({ request, env }: Context) => {
           diagnostic: { status: response.status, redirect: "manual", finalUrl: response.url }
         }, 502);
       }
-      const contentType = response.headers.get("content-type") || "unknown";
-      const responseText = await response.text();
-      let data: { name?: string; slug?: string; message?: string; code?: string } | null = null;
-      try { data = JSON.parse(responseText) as typeof data; } catch { /* Report a safe diagnostic instead of leaking a raw HTML page. */ }
+      let contentType = response.headers.get("content-type") || "unknown";
+      let responseText = await response.text();
+      let data: { ok?: boolean; plugin?: string; version?: string; seo_plugin?: string; name?: string; slug?: string; message?: string; code?: string } | null = null;
+      try { data = JSON.parse(responseText) as typeof data; } catch { /* Some shared hosts block pretty REST permalinks; try WordPress' query-var route. */ }
+
+      let routeMode: "pretty" | "query" = "pretty";
+      if (!data) {
+        const queryEndpoint = new URL(site.toString());
+        queryEndpoint.searchParams.set("rest_route", "/zaintok/v1/status");
+        const fallback = await timedFetch(queryEndpoint.toString(), {
+          headers: { Authorization: `Basic ${auth}`, Accept: "application/json", "User-Agent": "Zaintok-Integration-Check/1.0" }
+        });
+        if (fallback.status >= 300 && fallback.status < 400) {
+          return json({ ok: false, platform: "wordpress", message: `WordPress query-route fallback redirected (HTTP ${fallback.status}).`, diagnostic: { status: fallback.status, routeMode: "query", redirect: "manual" } }, 502);
+        }
+        response = fallback;
+        contentType = response.headers.get("content-type") || "unknown";
+        responseText = await response.text();
+        data = null;
+        try { data = JSON.parse(responseText) as typeof data; } catch { /* Keep the safe non-JSON diagnostic below. */ }
+        routeMode = "query";
+      }
       if (!response.ok) {
         return json({
           ok: false,
@@ -168,7 +186,7 @@ export const onRequestPost = async ({ request, env }: Context) => {
           message: response.status === 401 || response.status === 403
             ? "WordPress rejected the credentials or the account lacks the required REST API access."
             : `Zaintok bridge returned HTTP ${response.status}. Check that the Zaintok Safe SEO Repair Bridge plugin is active and its REST route is allowed.`,
-          diagnostic: { status: response.status, contentType, finalUrl: response.url, responseFormat: data ? "json" : "non-json", serverMessage: data?.message || data?.code || undefined }
+          diagnostic: { status: response.status, contentType, routeMode, finalUrl: response.url, responseFormat: data ? "json" : "non-json", serverMessage: data?.message || data?.code || undefined }
         }, 502);
       }
       if (!data) {
@@ -176,13 +194,13 @@ export const onRequestPost = async ({ request, env }: Context) => {
           ok: false,
           platform: "wordpress",
           message: `Zaintok bridge returned a non-JSON response (upstream HTTP ${response.status}; content-type: ${contentType}; final URL: ${(() => { try { const u = new URL(response.url); return u.origin + u.pathname; } catch { return "unavailable"; } })()}). The plugin route may be blocked by the hosting firewall, security layer, or a redirect.`,
-          diagnostic: { status: response.status, contentType, finalUrl: response.url, responseFormat: "non-json" }
+          diagnostic: { status: response.status, contentType, routeMode, finalUrl: response.url, responseFormat: "non-json" }
         }, 502);
       }
       if (data.ok !== true || data.plugin !== "Zaintok Safe SEO Repair Bridge") {
         return json({ ok: false, platform: "wordpress", message: "The REST endpoint responded, but the Zaintok bridge did not identify itself correctly. Reinstall or update the bridge plugin.", diagnostic: { status: response.status, responseFormat: "json", bridgeDetected: false } }, 502);
       }
-      return json({ ok: true, platform: "wordpress", message: "Zaintok bridge connected. WordPress REST route, authentication and edit permission verified. No content was changed.", bridge: data.plugin, version: data.version, seoPlugin: data.seo_plugin });
+      return json({ ok: true, platform: "wordpress", message: `Zaintok bridge connected through the ${routeMode} REST route. Authentication and edit permission verified. No content was changed.`, bridge: data.plugin, version: data.version, seoPlugin: data.seo_plugin, routeMode });
     } catch (error) {
       return json({ ok: false, platform: "wordpress", message: error instanceof Error ? error.message : "WordPress connection failed." }, 502);
     }
