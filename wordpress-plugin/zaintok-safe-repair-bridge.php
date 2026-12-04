@@ -16,6 +16,14 @@ final class Zaintok_Safe_Repair_Bridge {
     }
 
     public static function register_routes() {
+        register_rest_route(self::NS, '/status', [
+            'methods' => 'GET',
+            'callback' => [__CLASS__, 'status'],
+            'permission_callback' => function () {
+                return current_user_can('edit_posts');
+            },
+        ]);
+
         register_rest_route(self::NS, '/repair', [
             'methods' => 'POST',
             'callback' => [__CLASS__, 'repair'],
@@ -27,6 +35,23 @@ final class Zaintok_Safe_Repair_Bridge {
                 'description' => ['required' => false, 'type' => 'string'],
                 'backup_id' => ['required' => false, 'type' => 'string'],
             ],
+        ]);
+    }
+
+    public static function status() {
+        $seo_plugin = 'none';
+        if (defined('RANK_MATH_VERSION')) {
+            $seo_plugin = 'Rank Math';
+        } elseif (defined('WPSEO_VERSION')) {
+            $seo_plugin = 'Yoast SEO';
+        }
+
+        return rest_ensure_response([
+            'ok' => true,
+            'plugin' => 'Zaintok Safe SEO Repair Bridge',
+            'version' => '1.0.0',
+            'seo_plugin' => $seo_plugin,
+            'can_edit_posts' => current_user_can('edit_posts'),
         ]);
     }
 
