@@ -517,6 +517,15 @@ export default function App() {
             <b>{platform.toUpperCase()} test · {value.ok ? 'Connected' : 'Needs attention'}</b>
             <p style={{margin:'5px 0 0'}}>{value.message || value.error || 'The test returned no details.'}</p>
             {value.httpStatus && <small>HTTP {value.httpStatus}</small>}
+            {value.diagnostic?.attempts?.length > 0 && <details style={{marginTop:8}}>
+              <summary>WordPress connection diagnostics</summary>
+              <ul style={{margin:'6px 0 0',paddingLeft:20}}>
+                {value.diagnostic.attempts.map((attempt:any, index:number) => <li key={index}>
+                  <b>{attempt.route}</b>: HTTP {attempt.status} · {attempt.contentType} · {attempt.responseFormat}
+                  <br/><small>{attempt.finalUrl}</small>
+                </li>)}
+              </ul>
+            </details>}
           </div>)}
         </section>
         <div className="repair-summary-grid">
