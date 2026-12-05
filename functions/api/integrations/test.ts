@@ -147,15 +147,32 @@ export const onRequestPost = async ({ request, env }: Context) => {
       const signature = Array.from(signatureBytes, byte => byte.toString(16).padStart(2, "0")).join("");
       const keyDigest = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(agentSecret)));
       const keyId = Array.from(keyDigest, byte => byte.toString(16).padStart(2, "0")).join("").slice(0, 24);
-      const response = await timedFetch(endpoint.toString(), {
-        headers: {
-          Accept: "application/json",
-          "User-Agent": "Zaintok-Integration-Check/1.1",
-          "X-Zaintok-Timestamp": timestamp,
-          "X-Zaintok-Signature": signature,
-          "X-Zaintok-Key-Id": keyId
+      const headers = {
+        Accept: "application/json",
+        "User-Agent": "Mozilla/5.0 (compatible; Zaintok-Integration-Check/1.2)",
+        "X-Zaintok-Timestamp": timestamp,
+        "X-Zaintok-Signature": signature,
+        "X-Zaintok-Key-Id": keyId
+      };
+      let response = await timedFetch(endpoint.toString(), { headers });
+      let contentType = response.headers.get("content-type") || "unknown";
+      let responseText = await response.text();
+
+      // Some shared hosts (including restrictive WordPress hosting layers) serve
+      // their HTML landing/WAF page for pretty REST paths. Retry via WordPress's
+      // built-in rest_route query parameter before declaring the bridge blocked.
+      if (!responseText.trim().startsWith("{") && !responseText.trim().startsWith("[")) {
+        const fallback = new URL(site.toString());
+        fallback.searchParams.set("rest_route", "/zaintok/v1/status");
+        const fallbackResponse = await timedFetch(fallback.toString(), { headers });
+        const fallbackType = fallbackResponse.headers.get("content-type") || "unknown";
+        const fallbackText = await fallbackResponse.text();
+        if (fallbackText.trim().startsWith("{") || fallbackText.trim().startsWith("[")) {
+          response = fallbackResponse;
+          contentType = fallbackType;
+          responseText = fallbackText;
         }
-      });
+      }
       if (response.status >= 300 && response.status < 400) {
         return json({
           ok: false,
@@ -164,8 +181,6 @@ export const onRequestPost = async ({ request, env }: Context) => {
           diagnostic: { status: response.status, redirect: "manual", routeMode: "signed-agent" }
         }, 502);
       }
-      const contentType = response.headers.get("content-type") || "unknown";
-      const responseText = await response.text();
       let data: { ok?: boolean; plugin?: string; version?: string; seo_plugin?: string; authenticated_agent?: boolean; message?: string; code?: string } | null = null;
       try { data = JSON.parse(responseText) as typeof data; } catch { /* Keep the safe non-JSON diagnostic below. */ }
       if (!response.ok) {
