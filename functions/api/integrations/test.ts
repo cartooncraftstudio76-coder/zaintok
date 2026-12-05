@@ -118,114 +118,88 @@ export const onRequestPost = async ({ request, env }: Context) => {
   }
 
   if (body.platform === "wordpress") {
-    const siteSecretPresent = Boolean(env.WP_SITE_URL?.trim());
-    const agentSecret = env.WP_AGENT_SECRET?.trim() || "";
-    if (!siteSecretPresent || agentSecret.length < 32) {
-      const missing = [];
-      if (!siteSecretPresent) missing.push("WP_SITE_URL");
-      if (agentSecret.length < 32) missing.push("WP_AGENT_SECRET (minimum 32 characters)");
+    const required = ["WP_SITE_URL", "WP_USERNAME", "WP_APP_PASSWORD"] as const;
+    const missing = required.filter(name => !env[name]?.trim());
+    if (missing.length) {
       return json({
         ok: false,
         platform: "wordpress",
-        message: "The signed WordPress bridge check needs the site URL and matching WP_AGENT_SECRET.",
-        diagnostic: { missingSecrets: missing, authentication: "signed-agent" }
+        message: "WordPress connection testing requires the same Application Password credentials used by the repair executor.",
+        diagnostic: { missingSecrets: missing, authentication: "wordpress-application-password" }
       }, 400);
     }
+
     try {
       const site = validWordPressUrl(env.WP_SITE_URL!);
-      const endpoint = new URL("/wp-json/zaintok/v1/status", site);
-      const timestamp = String(Math.floor(Date.now() / 1000));
-      const message = timestamp + "\\n" + site.origin.toLowerCase();
-      const key = await crypto.subtle.importKey(
-        "raw",
-        new TextEncoder().encode(agentSecret),
-        { name: "HMAC", hash: "SHA-256" },
-        false,
-        ["sign"]
-      );
-      const signatureBytes = new Uint8Array(await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(message)));
-      const signature = Array.from(signatureBytes, byte => byte.toString(16).padStart(2, "0")).join("");
-      const keyDigest = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(agentSecret)));
-      const keyId = Array.from(keyDigest, byte => byte.toString(16).padStart(2, "0")).join("").slice(0, 24);
+      const auth = btoa(unescape(encodeURIComponent(env.WP_USERNAME!.trim() + ":" + env.WP_APP_PASSWORD!.replace(/\\s/g, ""))));
       const headers = {
         Accept: "application/json",
-        "User-Agent": "Mozilla/5.0 (compatible; Zaintok-Integration-Check/1.2)",
-        "X-Zaintok-Timestamp": timestamp,
-        "X-Zaintok-Signature": signature,
-        "X-Zaintok-Key-Id": keyId
+        Authorization: `Basic ${auth}`,
+        "User-Agent": "Zaintok-Integration-Check/2.0"
       };
+      const endpoint = new URL("/wp-json/zaintok/v1/status", site);
       const attempts: Array<{ route: string; status: number; contentType: string; finalUrl: string; responseFormat: string }> = [];
       const inspectResponse = async (route: string, url: URL) => {
         const result = await timedFetch(url.toString(), { headers });
         const contentType = result.headers.get("content-type") || "unknown";
-        const body = await result.text();
-        const trimmed = body.trim();
-        const isJson = trimmed.startsWith("{") || trimmed.startsWith("[");
+        const bodyText = await result.text();
+        let parsed: any = null;
+        try { parsed = JSON.parse(bodyText); } catch { /* diagnostic below */ }
         attempts.push({
           route,
           status: result.status,
           contentType,
           finalUrl: (() => {
-            try {
-              const final = new URL(result.url || url.toString());
-              return final.origin + final.pathname;
-            } catch { return url.origin + url.pathname; }
+            try { const final = new URL(result.url || url.toString()); return final.origin + final.pathname; }
+            catch { return url.origin + url.pathname; }
           })(),
-          responseFormat: isJson ? "json" : "non-json"
+          responseFormat: parsed ? "json" : "non-json"
         });
-        return { response: result, contentType, body, isJson };
+        return { response: result, contentType, bodyText, parsed };
       };
 
       let checked = await inspectResponse("pretty-rest", endpoint);
-      // Some shared hosts serve an HTML landing/WAF page for pretty REST paths.
-      // Retry at the actual WordPress site root; WP_SITE_URL may contain a path.
-      if (!checked.isJson) {
+      if (!checked.parsed) {
         const fallback = new URL("/", site);
         fallback.searchParams.set("rest_route", "/zaintok/v1/status");
         checked = await inspectResponse("rest-route-query", fallback);
       }
-      const response = checked.response;
-      const contentType = checked.contentType;
-      const responseText = checked.body;
-      if (response.status >= 300 && response.status < 400) {
+
+      const { response, contentType, parsed: data } = checked;
+      if (!data) {
         return json({
           ok: false,
           platform: "wordpress",
-          message: `Zaintok bridge REST endpoint redirected (HTTP ${response.status}). Update WP_SITE_URL to the final canonical HTTPS address, then test again.`,
-          diagnostic: { status: response.status, redirect: "manual", routeMode: "signed-agent", attempts }
+          message: `WordPress REST returned HTML instead of JSON (HTTP ${response.status}; ${contentType}). The hosting firewall or redirect is intercepting the request before the bridge can answer.`,
+          diagnostic: { status: response.status, contentType, routeMode: "wordpress-application-password", responseFormat: "non-json", attempts }
         }, 502);
       }
-      let data: { ok?: boolean; plugin?: string; version?: string; seo_plugin?: string; authenticated_agent?: boolean; message?: string; code?: string } | null = null;
-      try { data = JSON.parse(responseText) as typeof data; } catch { /* Keep the safe non-JSON diagnostic below. */ }
       if (!response.ok) {
         return json({
           ok: false,
           platform: "wordpress",
           message: response.status === 401 || response.status === 403
-            ? "WordPress rejected the signed bridge check. Confirm WP_AGENT_SECRET matches the secret saved in the WordPress Zaintok Connection settings."
-            : `Zaintok bridge returned HTTP ${response.status}. Check that the bridge plugin is active and its REST route is allowed.`,
-          diagnostic: { status: response.status, contentType, routeMode: "signed-agent", responseFormat: data ? "json" : "non-json", attempts, serverMessage: data?.message || data?.code || undefined }
-        }, 502);
-      }
-      if (!data) {
-        return json({
-          ok: false,
-          platform: "wordpress",
-          message: `Zaintok bridge returned a non-JSON response (upstream HTTP ${response.status}; content-type: ${contentType}). The hosting layer may be intercepting the REST request.`,
-          diagnostic: { status: response.status, contentType, routeMode: "signed-agent", responseFormat: "non-json", attempts }
+            ? "WordPress rejected the Application Password. Check WP_USERNAME and WP_APP_PASSWORD, and confirm the user can edit posts."
+            : `WordPress REST returned HTTP ${response.status}. Check that the bridge plugin is active.`,
+          diagnostic: { status: response.status, contentType, routeMode: "wordpress-application-password", responseFormat: "json", attempts, serverMessage: data.message || data.code || undefined }
         }, 502);
       }
       if (data.ok !== true || data.plugin !== "Zaintok Safe SEO Repair Bridge") {
-        return json({ ok: false, platform: "wordpress", message: "The REST endpoint responded, but the Zaintok bridge did not identify itself correctly. Update the bridge plugin.", diagnostic: { status: response.status, responseFormat: "json", bridgeDetected: false } }, 502);
+        return json({
+          ok: false,
+          platform: "wordpress",
+          message: "WordPress REST responded, but the Zaintok bridge identity was not found. Confirm the bridge plugin is active.",
+          diagnostic: { status: response.status, contentType, routeMode: "wordpress-application-password", responseFormat: "json", bridgeDetected: false, attempts }
+        }, 502);
       }
       return json({
         ok: true,
         platform: "wordpress",
-        message: "Zaintok bridge connected using signed-agent authentication. No content was changed.",
+        message: "WordPress bridge authenticated with the configured Application Password. No content was changed.",
         bridge: data.plugin,
         version: data.version,
         seoPlugin: data.seo_plugin,
-        authentication: "signed-agent"
+        authentication: "wordpress-application-password"
       });
     } catch (error) {
       return json({ ok: false, platform: "wordpress", message: error instanceof Error ? error.message : "WordPress connection failed." }, 502);
