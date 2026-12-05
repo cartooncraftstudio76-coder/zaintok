@@ -99,7 +99,7 @@ final class Zaintok_Safe_Repair_Bridge {
         if (!hash_equals($expected_key_id, $key_id)) return false;
 
         $site = untrailingslashit(home_url('/'));
-        $expected = hash_hmac('sha256', $timestamp . "\\\\n" . strtolower($site), $secret);
+        $expected = hash_hmac('sha256', $timestamp . "\\n" . strtolower($site), $secret);
         return hash_equals($expected, $signature);
     }
 
