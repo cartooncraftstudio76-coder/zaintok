@@ -68,7 +68,7 @@ final class Zaintok_Safe_Repair_Bridge {
         $response = wp_remote_post($endpoint, [
             'timeout' => 15,
             'redirection' => 0,
-            'headers' => ['Content-Type' => 'application/json', 'Accept' => 'application/json', 'X-Zaintok-Timestamp' => $timestamp, 'X-Zaintok-Signature' => $signature],
+            'headers' => ['Content-Type' => 'application/json', 'Accept' => 'application/json', 'X-Zaintok-Timestamp' => $timestamp, 'X-Zaintok-Signature' => $signature, 'X-Zaintok-Key-Id' => substr(hash('sha256', $secret), 0, 24)],
             'body' => wp_json_encode(['site_url' => $site]),
         ]);
         if (is_wp_error($response)) return new WP_Error('zaintok_agent_request_failed', 'Outbound HTTPS request failed: ' . $response->get_error_message());
