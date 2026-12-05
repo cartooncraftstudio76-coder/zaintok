@@ -81,13 +81,33 @@ final class Zaintok_Safe_Repair_Bridge {
         return $body;
     }
 
+    public static function can_view_status($request) {
+        // Keep normal authenticated WordPress-admin access, but also allow the
+        // Zaintok server to verify this bridge with the shared agent secret.
+        if (current_user_can('edit_posts')) return true;
+
+        $secret = (string) get_option('zaintok_agent_secret', '');
+        $timestamp = (string) $request->get_header('x-zaintok-timestamp');
+        $signature = strtolower((string) $request->get_header('x-zaintok-signature'));
+        $key_id = strtolower((string) $request->get_header('x-zaintok-key-id'));
+        if (strlen($secret) < 32 || !preg_match('/^\\d{10,13}$/', $timestamp) || !preg_match('/^[a-f0-9]{64}$/', $signature)) return false;
+
+        $millis = strlen($timestamp) === 10 ? ((int) $timestamp * 1000) : (int) $timestamp;
+        if (abs((int) (microtime(true) * 1000) - $millis) > 5 * 60 * 1000) return false;
+
+        $expected_key_id = substr(hash('sha256', $secret), 0, 24);
+        if (!hash_equals($expected_key_id, $key_id)) return false;
+
+        $site = untrailingslashit(home_url('/'));
+        $expected = hash_hmac('sha256', $timestamp . "\\\\n" . strtolower($site), $secret);
+        return hash_equals($expected, $signature);
+    }
+
     public static function register_routes() {
         register_rest_route(self::NS, '/status', [
             'methods' => 'GET',
             'callback' => [__CLASS__, 'status'],
-            'permission_callback' => function () {
-                return current_user_can('edit_posts');
-            },
+            'permission_callback' => [__CLASS__, 'can_view_status'],
         ]);
 
         register_rest_route(self::NS, '/repair', [
@@ -118,6 +138,7 @@ final class Zaintok_Safe_Repair_Bridge {
             'version' => '1.1.0',
             'seo_plugin' => $seo_plugin,
             'can_edit_posts' => current_user_can('edit_posts'),
+            'authenticated_agent' => !current_user_can('edit_posts'),
         ]);
     }
 
