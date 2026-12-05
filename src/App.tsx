@@ -388,6 +388,26 @@ export default function App() {
             {crawlResult.indexability.canonicalIssues.length>0 && <details style={{marginTop:12}}><summary>Canonical URLs to review ({crawlResult.indexability.canonicalIssues.length})</summary><ul>{crawlResult.indexability.canonicalIssues.map((p:any)=><li key={p.url}><a href={p.url} target="_blank" rel="noopener noreferrer">{p.url}</a> → {p.canonical} · {p.issue}</li>)}</ul></details>}
             {crawlResult.indexability.sitemapUrlsNotCrawled.length>0 && <details style={{marginTop:12}}><summary>Sitemap URLs not crawled ({crawlResult.indexability.sitemapUrlsNotCrawled.length})</summary><ul>{crawlResult.indexability.sitemapUrlsNotCrawled.map((p:any)=><li key={p.url}><a href={p.url} target="_blank" rel="noopener noreferrer">{p.url}</a></li>)}</ul></details>}
             {crawlResult.indexability.sitemap.errors.length>0 && <div className="notice">{crawlResult.indexability.sitemap.errors.join(' · ')}</div>}
+            {crawlResult.indexability.diagnostics && <details style={{marginTop:12}} open>
+              <summary>Crawler diagnostics · investigate missing links and sitemap</summary>
+              <div className="diagnosis-grid" style={{marginTop:12}}>
+                <div><h4>Homepage response</h4>
+                  <p>HTTP {crawlResult.indexability.diagnostics.homepage?.status ?? 'Not captured'}</p>
+                  <p>Content-Type: {crawlResult.indexability.diagnostics.homepage?.contentType || 'Not available'}</p>
+                  <p>HTML characters: {crawlResult.indexability.diagnostics.homepage?.htmlCharacters ?? 0}</p>
+                  <p>Anchor tags found: {crawlResult.indexability.diagnostics.homepage?.anchorTags ?? 0}</p>
+                  <p>Internal links extracted: {crawlResult.indexability.diagnostics.homepage?.extractedInternalLinks ?? 0}</p>
+                  <p>Title detected: {crawlResult.indexability.diagnostics.homepage?.titleFound ? 'Yes' : 'No'}</p>
+                  <p>H1 headings: {crawlResult.indexability.diagnostics.homepage?.h1Count ?? 0}</p>
+                  <p>Possible security/challenge page: {crawlResult.indexability.diagnostics.homepage?.htmlLooksLikeChallenge ? 'Yes — inspect hosting response' : 'Not detected'}</p>
+                </div>
+                <div><h4>Sitemap checks</h4>
+                  <p>robots.txt bytes: {crawlResult.indexability.diagnostics.robotsBytes ?? 0}</p>
+                  <p>Sitemap candidates checked: {crawlResult.indexability.diagnostics.sitemapCandidates?.length ?? 0}</p>
+                  {(crawlResult.indexability.sitemap.diagnostics || []).map((item:any)=><p key={item.url}><a href={item.url} target="_blank" rel="noopener noreferrer">{item.url}</a> · HTTP {item.status || '—'} · {item.bytes} bytes · {item.locCount} URLs {item.error ? '· '+item.error : ''}</p>)}
+                </div>
+              </div>
+            </details>}
             <p className="scan-disclaimer">Sitemap comparison uses same-origin sitemap URLs parsed in this run (up to 1,000 entries). A URL missing from the sitemap is a review item, not automatically an indexing error.</p>
           </section>}
           <div className="crawl-page-list">{crawlResult.pages?.map((page: any) => <details className="crawl-page" key={page.url}>
@@ -497,6 +517,15 @@ export default function App() {
             <b>{platform.toUpperCase()} test · {value.ok ? 'Connected' : 'Needs attention'}</b>
             <p style={{margin:'5px 0 0'}}>{value.message || value.error || 'The test returned no details.'}</p>
             {value.httpStatus && <small>HTTP {value.httpStatus}</small>}
+            {value.diagnostic?.attempts?.length > 0 && <details style={{marginTop:8}}>
+              <summary>WordPress connection diagnostics</summary>
+              <ul style={{margin:'6px 0 0',paddingLeft:20}}>
+                {value.diagnostic.attempts.map((attempt:any, index:number) => <li key={index}>
+                  <b>{attempt.route}</b>: HTTP {attempt.status} · {attempt.contentType} · {attempt.responseFormat}
+                  <br/><small>{attempt.finalUrl}</small>
+                </li>)}
+              </ul>
+            </details>}
           </div>)}
         </section>
         <div className="repair-summary-grid">

@@ -4,6 +4,14 @@ const MAX_PAGES = 50;
 const MAX_HTML_BYTES = 1_000_000;
 const MAX_SITEMAP_URLS = 1000;
 const TIMEOUT_MS = 10_000;
+// Cloudflare Workers Free allows a limited number of outbound subrequests per invocation.
+// Keep a safety margin for redirects/retries instead of letting the platform abort the Worker.
+const MAX_SUBREQUESTS = 48;
+type RequestBudget = { used: number; limit: number };
+function consumeRequest(budget: RequestBudget) {
+  if (budget.used >= budget.limit) throw new Error("CRAWL_REQUEST_BUDGET_REACHED");
+  budget.used++;
+}
 
 function blockedHost(hostname: string): boolean {
   const host = hostname.toLowerCase().replace(/^\[|\]$/g, "");
@@ -29,7 +37,7 @@ function validateUrl(value: string): URL {
 const RETRYABLE_STATUS = new Set([408, 425, 429, 500, 502, 503, 504]);
 const MAX_FETCH_ATTEMPTS = 3;
 
-async function getPage(start: URL, origin: string) {
+async function getPage(start: URL, origin: string, budget: RequestBudget) {
   let current = new URL(start);
   let attemptsUsed = 0;
   for (let hop = 0; hop <= 3; hop++) {
@@ -42,12 +50,14 @@ async function getPage(start: URL, origin: string) {
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
       try {
+        consumeRequest(budget);
         response = await fetch(current.toString(), {
           redirect: "manual", signal: controller.signal,
           headers: { "User-Agent": "ZaintokCrawler/0.2", "Accept": "text/html,application/xhtml+xml,*/*;q=0.4" }
         });
         lastError = null;
       } catch (error) {
+        if (error instanceof Error && error.message === "CRAWL_REQUEST_BUDGET_REACHED") throw error;
         lastError = error;
       } finally {
         clearTimeout(timer);
@@ -87,9 +97,13 @@ function meta(html: string, key: string) {
 }
 function extractLinks(html: string, base: URL, origin: string): string[] {
   const found = new Set<string>();
-  for (const m of html.matchAll(/<a\b[^>]*href\s*=\s*["']([^"'\s]+)["']/gi)) {
+  // Accept quoted and unquoted href values; WordPress themes and builders do not all serialize attributes identically.
+  for (const tag of html.matchAll(/<(?:a|area)\b[^>]*>/gi)) {
+    const hrefMatch = tag[0].match(/\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i);
+    const rawHref = hrefMatch?.[1] ?? hrefMatch?.[2] ?? hrefMatch?.[3];
+    if (!rawHref) continue;
     try {
-      const u = new URL(decode(m[1]), base);
+      const u = new URL(decode(rawHref.trim()), base);
       if (u.origin !== origin || !["http:","https:"].includes(u.protocol)) continue;
       if (/\.(?:jpg|jpeg|png|gif|webp|svg|pdf|zip|mp4|mp3|css|js|xml|json|ico|woff2?)(?:$|\?)/i.test(u.pathname)) continue;
       u.hash = "";
@@ -100,14 +114,15 @@ function extractLinks(html: string, base: URL, origin: string): string[] {
   }
   return [...found];
 }
-async function getAuditResource(start: URL, origin: string) {
+async function getAuditResource(start: URL, origin: string, budget: RequestBudget) {
   let current = new URL(start);
   for (let hop = 0; hop <= 3; hop++) {
     validateUrl(current.toString());
     if (current.origin !== origin) throw new Error("Audit resource redirect left the website origin.");
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 2500);
+    const timer = setTimeout(() => controller.abort(), 8000);
     try {
+      consumeRequest(budget);
       const response = await fetch(current.toString(), {
         redirect: "manual",
         signal: controller.signal,
@@ -148,7 +163,10 @@ export const onRequestPost = async ({request}: PagesContext) => {
     if (typeof body.url !== "string" || body.url.length > 2048) return Response.json({error:"Enter a valid website URL."},{status:400});
     const start = validateUrl(body.url.trim());
     const origin = start.origin;
+    const requestBudget: RequestBudget = { used: 0, limit: MAX_SUBREQUESTS };
     const limit = Math.min(MAX_PAGES, Math.max(1, Math.floor(Number(body.maxPages) || MAX_PAGES)));
+    // Users sometimes paste the WordPress dashboard URL. Audit the public site, never /wp-admin/.
+    if (/^\/wp-admin(?:\/|$)/i.test(start.pathname) || /^\/wp-login\.php$/i.test(start.pathname)) start.pathname = "/";
     start.hash = ""; start.search = "";
     const queue = [start.toString()];
     const queued = new Set(queue);
@@ -157,7 +175,62 @@ export const onRequestPost = async ({request}: PagesContext) => {
     const pages: any[] = [];
     const brokenLinks: any[] = [];
     let discovered = 0;
+    let budgetReached = false;
 
+    const robotsUrl = new URL("/robots.txt", start);
+    let robotsText = "";
+    let robotsStatus = 0;
+    try {
+      const {response,text} = await getAuditResource(robotsUrl, origin, requestBudget);
+      robotsStatus = response.status;
+      if (response.ok) robotsText = text.slice(0, 250_000);
+    } catch {}
+    const sitemapCandidates = new Set<string>([new URL("/sitemap.xml", start).toString(), new URL("/sitemap_index.xml", start).toString(), new URL("/wp-sitemap.xml", start).toString()]);
+    for (const match of robotsText.matchAll(/^\s*Sitemap:\s*(\S+)/gim)) {
+      try {
+        const sitemap = validateUrl(new URL(match[1], start).toString());
+        if (sitemap.origin === origin) sitemapCandidates.add(sitemap.toString());
+      } catch {}
+    }
+    const sitemapEntries:string[] = [];
+    const sitemapSeen = new Set<string>();
+    const sitemapErrors:string[] = [];
+    const sitemapDiagnostics:any[] = [];
+    const homepageDiagnostics:any = { robotsStatus, robotsBytes: robotsText.length, sitemapCandidates: [...sitemapCandidates], sitemapFiles: sitemapDiagnostics, homepage: null };
+    const sitemapQueue = [...sitemapCandidates];
+    while (sitemapQueue.length && sitemapSeen.size < 4 && sitemapEntries.length < MAX_SITEMAP_URLS) {
+      const sitemapUrl = sitemapQueue.shift()!;
+      if (sitemapSeen.has(sitemapUrl)) continue;
+      sitemapSeen.add(sitemapUrl);
+      try {
+        const {response,text} = await getAuditResource(validateUrl(sitemapUrl), origin, requestBudget);
+        if (!response.ok) { sitemapErrors.push(`${sitemapUrl} returned HTTP ${response.status}`); sitemapDiagnostics.push({url:sitemapUrl,status:response.status,contentType:response.headers.get("content-type")||"",bytes:text.length,locCount:0,error:"Non-success HTTP response"}); continue; }
+        const xml = text;
+        const locs = [...xml.matchAll(/<loc>\s*([\s\S]*?)\s*<\/loc>/gi)].map((m:any)=>decode(m[1].trim()));
+        sitemapDiagnostics.push({url:sitemapUrl,status:response.status,contentType:response.headers.get("content-type")||"",bytes:text.length,locCount:locs.length,isIndex:/<sitemapindex\b/i.test(xml)});
+        const isIndex = /<sitemapindex\b/i.test(xml);
+        for (const loc of locs) {
+          try {
+            const parsed = validateUrl(new URL(loc, sitemapUrl).toString());
+            if (parsed.origin !== origin) continue;
+            parsed.hash = ""; parsed.search = "";
+            if (parsed.pathname.length > 1 && parsed.pathname.endsWith("/")) parsed.pathname = parsed.pathname.slice(0,-1);
+            if (isIndex) { if (!sitemapSeen.has(parsed.toString()) && sitemapQueue.length < 4) sitemapQueue.push(parsed.toString()); }
+            else if (sitemapEntries.length < MAX_SITEMAP_URLS) sitemapEntries.push(parsed.toString());
+          } catch {}
+        }
+      } catch (error) {
+        const message = error instanceof Error ? error.message : "fetch failed";
+        sitemapErrors.push(`${sitemapUrl}: ${message}`);
+        sitemapDiagnostics.push({url:sitemapUrl,status:0,contentType:"",bytes:0,locCount:0,error:message});
+      }
+    }
+    // Seed the crawl queue with same-origin URLs discovered in robots.txt/sitemaps.
+    for (const sitemapEntry of sitemapEntries) {
+      if (!queued.has(sitemapEntry) && !visited.has(sitemapEntry) && queued.size < 5000) {
+        queued.add(sitemapEntry); queue.push(sitemapEntry); discovered++;
+      }
+    }
     while (queue.length && pages.length < limit) {
       const currentString = queue.shift()!;
       if (visited.has(currentString)) continue;
@@ -166,8 +239,9 @@ export const onRequestPost = async ({request}: PagesContext) => {
       try { pageUrl = validateUrl(currentString); } catch { continue; }
       if (pageUrl.origin !== origin) continue;
 
+      const isHomepageRequest = currentString === start.toString();
       try {
-        const {response, finalUrl, attempts} = await getPage(pageUrl, origin);
+        const {response, finalUrl, attempts} = await getPage(pageUrl, origin, requestBudget);
         // Normalize the redirect destination the same way discovered links are normalized.
         // This prevents .html aliases, query variants, and trailing-slash variants being recrawled.
         const normalizedFinalUrl = new URL(finalUrl.toString());
@@ -182,6 +256,7 @@ export const onRequestPost = async ({request}: PagesContext) => {
         visited.add(resolvedUrl);
         const type = response.headers.get("content-type") || "";
         const item: any = {url:resolvedUrl, requestedUrl:currentString, finalUrl:resolvedUrl, status:response.status, title:"", description:"", h1Count:0, h2Count:0, internalLinks:0, checks:[], linkUrls:[]};
+        if (isHomepageRequest) homepageDiagnostics.homepage = {requestedUrl:currentString,finalUrl:resolvedUrl,status:response.status,contentType:type,attempts,htmlCharacters:0,anchorTags:0,extractedInternalLinks:0,titleFound:false,h1Count:0,htmlLooksLikeChallenge:false};
         if (!response.ok) {
           const transient = [408, 425, 429, 500, 502, 503, 504].includes(response.status);
           const detail = response.status === 503
@@ -207,6 +282,7 @@ export const onRequestPost = async ({request}: PagesContext) => {
         const h1s = [...html.matchAll(/<h1\b[^>]*>([\s\S]*?)<\/h1>/gi)].map(m=>textOf(m[1])).filter(Boolean);
         const h2s = [...html.matchAll(/<h2\b[^>]*>([\s\S]*?)<\/h2>/gi)].map(m=>textOf(m[1])).filter(Boolean);
         const links = extractLinks(html, finalUrl, origin);
+        if (isHomepageRequest) homepageDiagnostics.homepage = {requestedUrl:currentString,finalUrl:resolvedUrl,status:response.status,contentType:type,htmlCharacters:html.length,anchorTags:(html.match(/<(?:a|area)\b/gi)||[]).length,extractedInternalLinks:links.length,titleFound:!!title,h1Count:h1s.length,htmlLooksLikeChallenge:/cloudflare|captcha|security check|just a moment|access denied/i.test(html.slice(0,12000))};
         const canonicalTag = (html.match(/<link\b[^>]*>/gi) || []).find((tag:string) => /\brel\s*=\s*["'][^"']*canonical[^"']*["']/i.test(tag)) || "";
         const canonicalHref = canonicalTag.match(/\bhref\s*=\s*["']([^"']+)["']/i)?.[1] || "";
         const robotsMeta = meta(html,"robots");
@@ -226,8 +302,8 @@ export const onRequestPost = async ({request}: PagesContext) => {
         item.robots = {meta:robotsMeta,googlebot:googlebotMeta,xRobotsTag,noindex,nofollow};
         item.imageCount = images.length;
         item.imagesMissingAlt = missingAlt;
-        item.checks.push({id:"title",status:!title?"error":title.length<10||title.length>60?"warning":"pass",label:"Title",detail:!title?"Missing page title.":`Title found (${title.length} characters).`});
-        item.checks.push({id:"description",status:!description?"error":description.length<70||description.length>160?"warning":"pass",label:"Meta description",detail:!description?"Missing meta description.":`Description found (${description.length} characters).`});
+        item.checks.push({id:"title",status:!title?"error":"pass",label:"Title",detail:!title?"Missing page title.":`Title found (${title.length} characters).`});
+        item.checks.push({id:"description",status:!description?"error":"pass",label:"Meta description",detail:!description?"Missing meta description.":`Description found (${description.length} characters).`});
         item.checks.push({id:"title-length",status:!title?"error":title.length<30||title.length>60?"warning":"pass",label:"SEO title length",detail:`Title contains ${title.length} characters (recommended: about 30–60).`});
         item.checks.push({id:"description-length",status:!description?"error":description.length<70||description.length>160?"warning":"pass",label:"Meta description length",detail:`Description contains ${description.length} characters (recommended: about 70–160).`});
         item.checks.push({id:"h1",status:h1s.length===0?"error":h1s.length>1?"warning":"pass",label:"H1 heading",detail:h1s.length===0?"No H1 heading found.":`${h1s.length} H1 heading(s) found.`});
@@ -244,52 +320,14 @@ export const onRequestPost = async ({request}: PagesContext) => {
         }
       } catch (e) {
         const message = e instanceof Error ? e.message : "Could not fetch this page.";
+        if (message === "CRAWL_REQUEST_BUDGET_REACHED") {
+          budgetReached = true;
+          visited.delete(currentString);
+          break;
+        }
         const temporary = message.startsWith("Temporary fetch failure");
         pages.push({url:currentString,finalUrl:currentString,status:0,title:"",description:"",h1Count:0,internalLinks:0,checks:[{id:temporary ? "fetch-transient" : "fetch",status:temporary ? "warning" : "error",label:temporary ? "Temporary fetch failure" : "Page fetch",detail:message,classification:temporary ? "temporary" : "fetch-error"}]});
         if (!temporary) brokenLinks.push({url:currentString,status:0});
-      }
-    }
-    const robotsUrl = new URL("/robots.txt", start);
-    let robotsText = "";
-    let robotsStatus = 0;
-    try {
-      const {response,text} = await getAuditResource(robotsUrl, origin);
-      robotsStatus = response.status;
-      if (response.ok) robotsText = text.slice(0, 250_000);
-    } catch {}
-    const sitemapCandidates = new Set<string>([new URL("/sitemap.xml", start).toString()]);
-    for (const match of robotsText.matchAll(/^\s*Sitemap:\s*(\S+)/gim)) {
-      try {
-        const sitemap = validateUrl(new URL(match[1], start).toString());
-        if (sitemap.origin === origin) sitemapCandidates.add(sitemap.toString());
-      } catch {}
-    }
-    const sitemapEntries:string[] = [];
-    const sitemapSeen = new Set<string>();
-    const sitemapErrors:string[] = [];
-    const sitemapQueue = [...sitemapCandidates];
-    while (sitemapQueue.length && sitemapSeen.size < 4 && sitemapEntries.length < MAX_SITEMAP_URLS) {
-      const sitemapUrl = sitemapQueue.shift()!;
-      if (sitemapSeen.has(sitemapUrl)) continue;
-      sitemapSeen.add(sitemapUrl);
-      try {
-        const {response,text} = await getAuditResource(validateUrl(sitemapUrl), origin);
-        if (!response.ok) { sitemapErrors.push(`${sitemapUrl} returned HTTP ${response.status}`); continue; }
-        const xml = text;
-        const locs = [...xml.matchAll(/<loc>\s*([\s\S]*?)\s*<\/loc>/gi)].map((m:any)=>decode(m[1].trim()));
-        const isIndex = /<sitemapindex\b/i.test(xml);
-        for (const loc of locs) {
-          try {
-            const parsed = validateUrl(new URL(loc, sitemapUrl).toString());
-            if (parsed.origin !== origin) continue;
-            parsed.hash = ""; parsed.search = "";
-            if (parsed.pathname.length > 1 && parsed.pathname.endsWith("/")) parsed.pathname = parsed.pathname.slice(0,-1);
-            if (isIndex) { if (!sitemapSeen.has(parsed.toString()) && sitemapQueue.length < 4) sitemapQueue.push(parsed.toString()); }
-            else if (sitemapEntries.length < MAX_SITEMAP_URLS) sitemapEntries.push(parsed.toString());
-          } catch {}
-        }
-      } catch (error) {
-        sitemapErrors.push(`${sitemapUrl}: ${error instanceof Error ? error.message : "fetch failed"}`);
       }
     }
     const crawledUrlSet = new Set(pages.map((page:any)=>page.url));
@@ -318,7 +356,8 @@ export const onRequestPost = async ({request}: PagesContext) => {
     const sitemapNotCrawled = [...sitemapSet].filter(url=>!crawledSet.has(url)).slice(0,100).map(url=>({url}));
     const indexability = {
       robotsTxt:{url:robotsUrl.toString(),status:robotsStatus,found:robotsStatus>=200 && robotsStatus<300,sitemapDirectives:sitemapCandidates.size-1},
-      sitemap:{found:sitemapEntries.length>0,urlCount:sitemapEntries.length,filesChecked:sitemapSeen.size,errors:sitemapErrors},
+      sitemap:{found:sitemapEntries.length>0,urlCount:sitemapEntries.length,filesChecked:sitemapSeen.size,errors:sitemapErrors,diagnostics:sitemapDiagnostics},
+      diagnostics:homepageDiagnostics,
       crawledPagesMissingFromSitemap:missingFromSitemap,
       sitemapUrlsNotCrawled:sitemapNotCrawled,
       pagesWithNoindex:pages.filter((page:any)=>page.robots?.noindex).map((page:any)=>({url:page.url,robots:page.robots})),
@@ -382,7 +421,8 @@ export const onRequestPost = async ({request}: PagesContext) => {
       brokenPages:brokenLinks.length,
       totalChecks:allChecks.length
     };
-    return Response.json({url:origin,scannedAt:new Date().toISOString(),limit,summary,pages,brokenLinks,linkAnalysis,indexability,hasMore:queue.length>0,note:"Crawls same-origin HTML links only. Maximum 50 pages per run. This is a technical audit, not a ranking prediction."},{headers:{"Cache-Control":"no-store"}});
+    const hasMore = queue.length > 0 || budgetReached;
+    return Response.json({url:origin,scannedAt:new Date().toISOString(),limit,summary,pages,brokenLinks,linkAnalysis,indexability,hasMore,budgetReached,requestBudget:{used:requestBudget.used,limit:requestBudget.limit},note:"Crawls the public website from its homepage, same-origin HTML links and sitemap URLs discovered in robots.txt or the default sitemap. Each run is capped by both the 50-page limit and a safe outbound-request budget to avoid Cloudflare Worker subrequest failures. If the request budget is reached, the crawl stops safely and reports whether undiscovered work remained; a later run starts a fresh crawl. This is a technical audit, not a ranking prediction."},{headers:{"Cache-Control":"no-store"}});
   } catch(e) {
     return Response.json({error:e instanceof Error?e.message:"Crawler failed."},{status:400});
   }

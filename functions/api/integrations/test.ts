@@ -3,11 +3,15 @@ type Env = {
   WP_SITE_URL?: string;
   WP_USERNAME?: string;
   WP_APP_PASSWORD?: string;
+  WP_AGENT_SECRET?: string;
   GITHUB_TOKEN?: string;
   GITHUB_OWNER?: string;
   GITHUB_REPO?: string;
+  GITHUB_BRANCH?: string;
   CF_ACCOUNT_ID?: string;
   CF_API_TOKEN?: string;
+  CF_PAGES_PROJECT?: string;
+  REPAIR_SIGNING_SECRET?: string;
 };
 
 type Context = { request: Request; env: Env };
@@ -23,15 +27,38 @@ function constantTimeEqual(a: string, b: string): boolean {
   return diff === 0;
 }
 
+function isPrivateOrReservedIPv4(host: string): boolean {
+  const parts = host.split(".");
+  if (parts.length !== 4 || parts.some(part => !/^\d{1,3}$/.test(part) || Number(part) > 255)) return false;
+  const [a, b, c] = parts.map(Number);
+  return a === 0 || a === 10 || a === 127 || a >= 224 ||
+    (a === 100 && b >= 64 && b <= 127) ||
+    (a === 169 && b === 254) ||
+    (a === 172 && b >= 16 && b <= 31) ||
+    (a === 192 && (b === 0 || b === 168)) ||
+    (a === 192 && b === 88 && c === 99) ||
+    (a === 198 && (b === 18 || b === 19)) ||
+    (a === 198 && b === 51 && c === 100) ||
+    (a === 203 && b === 0 && c === 113);
+}
+
 function validWordPressUrl(value: string): URL {
-  const url = new URL(value);
-  const host = url.hostname.toLowerCase();
-  if (url.protocol !== "https:" || url.username || url.password ||
-      host === "localhost" || host.endsWith(".localhost") || host.endsWith(".local") ||
-      host.endsWith(".internal") || host.includes(":") ||
-      /^(10|127|169\.254|192\.168)\./.test(host) ||
-      /^172\.(1[6-9]|2[0-9]|3[01])\./.test(host)) {
-    throw new Error("WordPress URL must be a public HTTPS site.");
+  let url: URL;
+  try { url = new URL(value); } catch { throw new Error("WordPress URL must be a valid public HTTPS URL."); }
+  const host = url.hostname.toLowerCase().replace(/\.$/, "").replace(/^\[|\]$/g, "");
+  const ipv4Literal = /^\d{1,3}(?:\.\d{1,3}){3}$/.test(host);
+  const ipv6Literal = host.includes(":");
+  const labels = host.split(".");
+  const labelsValid = host.length <= 253 && host.includes(".") && labels.every(label =>
+    label.length > 0 && label.length <= 63 && /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/.test(label)
+  ) && /^[a-z][a-z0-9-]{1,62}$/.test(labels[labels.length - 1]);
+  const blockedSuffixes = [".localhost", ".local", ".localdomain", ".internal", ".lan", ".home", ".corp", ".test", ".invalid", ".example", ".onion", ".arpa"];
+  if (url.protocol !== "https:" || url.username || url.password || url.port ||
+      ipv4Literal || ipv6Literal || isPrivateOrReservedIPv4(host) || !labelsValid ||
+      host === "localhost" || host === "metadata" || host === "metadata.google.internal" ||
+      blockedSuffixes.some(suffix => host.endsWith(suffix)) ||
+      /^\d+$/.test(labels[labels.length - 1])) {
+    throw new Error("WordPress URL must use a public DNS hostname over HTTPS; IP literals, local/reserved hostnames, credentials and custom ports are blocked.");
   }
   url.hash = "";
   return url;
@@ -41,7 +68,7 @@ async function timedFetch(url: string, init: RequestInit = {}) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 10000);
   try {
-    return await fetch(url, { ...init, signal: controller.signal, redirect: "error" });
+    return await fetch(url, { ...init, signal: controller.signal, redirect: "manual" });
   } finally {
     clearTimeout(timer);
   }
@@ -51,11 +78,11 @@ export const onRequestPost = async ({ request, env }: Context) => {
   const origin = request.headers.get("Origin");
   if (origin && origin !== new URL(request.url).origin) return json({ error: "Cross-origin request blocked." }, 403);
 
-  if (!env.INTEGRATION_ADMIN_KEY) {
+  if (!env.INTEGRATION_ADMIN_KEY?.trim()) {
     return json({ error: "Private integration testing is not enabled. Add INTEGRATION_ADMIN_KEY as a Cloudflare Pages secret first." }, 503);
   }
   const suppliedKey = request.headers.get("X-Zaintok-Admin-Key") || "";
-  if (!constantTimeEqual(suppliedKey, env.INTEGRATION_ADMIN_KEY)) {
+  if (!constantTimeEqual(suppliedKey.trim(), env.INTEGRATION_ADMIN_KEY.trim())) {
     return json({ error: "Access denied. The private integration key is missing or incorrect." }, 401);
   }
 
@@ -63,40 +90,117 @@ export const onRequestPost = async ({ request, env }: Context) => {
   try { body = await request.json() as { platform?: string }; }
   catch { return json({ error: "Invalid request body." }, 400); }
 
+  if (body.platform === "repair") {
+    const signingReady = Boolean(env.REPAIR_SIGNING_SECRET?.trim() && env.REPAIR_SIGNING_SECRET.trim().length >= 32);
+    const wordpressRequired = ["WP_SITE_URL", "WP_USERNAME", "WP_APP_PASSWORD"] as const;
+    const wordpressMissing = wordpressRequired.filter(name => !env[name]?.trim());
+    const wordpressMissingNames = wordpressMissing.map(name => name as string);
+    if (!signingReady) wordpressMissingNames.push("REPAIR_SIGNING_SECRET (minimum 32 characters)");
+    const branch = env.GITHUB_BRANCH?.trim() || "";
+    const pagesMissing = ["GITHUB_TOKEN", "GITHUB_OWNER", "GITHUB_REPO", "CF_ACCOUNT_ID", "CF_API_TOKEN", "CF_PAGES_PROJECT"]
+      .filter(name => !({GITHUB_TOKEN:env.GITHUB_TOKEN,GITHUB_OWNER:env.GITHUB_OWNER,GITHUB_REPO:env.GITHUB_REPO,CF_ACCOUNT_ID:env.CF_ACCOUNT_ID,CF_API_TOKEN:env.CF_API_TOKEN,CF_PAGES_PROJECT:env.CF_PAGES_PROJECT} as Record<string,string|undefined>)[name]?.trim());
+    if (!branch || ["main","master","production"].includes(branch.toLowerCase())) pagesMissing.push("GITHUB_BRANCH (dedicated non-production branch required)");
+    if (!signingReady) pagesMissing.push("REPAIR_SIGNING_SECRET (minimum 32 characters)");
+    const wordpressReady = wordpressMissingNames.length === 0;
+    const cloudflarePagesReady = pagesMissing.length === 0;
+    return json({
+      ok: wordpressReady || cloudflarePagesReady,
+      platform: "repair",
+      message: wordpressReady || cloudflarePagesReady
+        ? "At least one repair connector has the required server-side configuration. This check does not modify a website."
+        : "Repair execution is not ready yet. Add the missing server-side secrets shown below.",
+      readiness: {
+        approvalSigning: { configured: signingReady, minimumLength: 32 },
+        wordpress: { ready: wordpressReady, missingSecrets: wordpressMissingNames },
+        cloudflarePages: { ready: cloudflarePagesReady, missingSecrets: pagesMissing }
+      }
+    });
+  }
+
   if (body.platform === "wordpress") {
-    if (!env.WP_SITE_URL || !env.WP_USERNAME || !env.WP_APP_PASSWORD) {
-      return json({ ok: false, platform: "wordpress", message: "Missing one or more WP_* server-side secrets." }, 400);
+    const required = ["WP_SITE_URL", "WP_USERNAME", "WP_APP_PASSWORD"] as const;
+    const missing = required.filter(name => !env[name]?.trim());
+    if (missing.length) {
+      return json({
+        ok: false,
+        platform: "wordpress",
+        message: "WordPress connection testing requires the same Application Password credentials used by the repair executor.",
+        diagnostic: { missingSecrets: missing, authentication: "wordpress-application-password" }
+      }, 400);
     }
+
     try {
-      const site = validWordPressUrl(env.WP_SITE_URL);
-      const endpoint = new URL("/wp-json/wp/v2/users/me?context=edit", site);
-      const auth = btoa(unescape(encodeURIComponent(env.WP_USERNAME + ":" + env.WP_APP_PASSWORD)));
-      const response = await timedFetch(endpoint.toString(), {
-        headers: { Authorization: `Basic ${auth}`, Accept: "application/json", "User-Agent": "Zaintok-Integration-Check/1.0" }
-      });
-      const contentType = response.headers.get("content-type") || "unknown";
-      const responseText = await response.text();
-      let data: { name?: string; slug?: string; message?: string; code?: string } | null = null;
-      try { data = JSON.parse(responseText) as typeof data; } catch { /* Report a safe diagnostic instead of leaking a raw HTML page. */ }
+      const site = validWordPressUrl(env.WP_SITE_URL!);
+      const auth = btoa(unescape(encodeURIComponent(env.WP_USERNAME!.trim() + ":" + env.WP_APP_PASSWORD!.replace(/\\s/g, ""))));
+      const headers = {
+        Accept: "application/json",
+        Authorization: `Basic ${auth}`,
+        "User-Agent": "Zaintok-Integration-Check/2.0"
+      };
+      const endpoint = new URL("/wp-json/zaintok/v1/status", site);
+      const attempts: Array<{ route: string; status: number; contentType: string; finalUrl: string; responseFormat: string }> = [];
+      const inspectResponse = async (route: string, url: URL) => {
+        const result = await timedFetch(url.toString(), { headers });
+        const contentType = result.headers.get("content-type") || "unknown";
+        const bodyText = await result.text();
+        let parsed: any = null;
+        try { parsed = JSON.parse(bodyText); } catch { /* diagnostic below */ }
+        attempts.push({
+          route,
+          status: result.status,
+          contentType,
+          finalUrl: (() => {
+            try { const final = new URL(result.url || url.toString()); return final.origin + final.pathname; }
+            catch { return url.origin + url.pathname; }
+          })(),
+          responseFormat: parsed ? "json" : "non-json"
+        });
+        return { response: result, contentType, bodyText, parsed };
+      };
+
+      let checked = await inspectResponse("pretty-rest", endpoint);
+      if (!checked.parsed) {
+        const fallback = new URL("/", site);
+        fallback.searchParams.set("rest_route", "/zaintok/v1/status");
+        checked = await inspectResponse("rest-route-query", fallback);
+      }
+
+      const { response, contentType, parsed: data } = checked;
+      if (!data) {
+        return json({
+          ok: false,
+          platform: "wordpress",
+          message: `WordPress REST returned HTML instead of JSON (HTTP ${response.status}; ${contentType}). The hosting firewall or redirect is intercepting the request before the bridge can answer.`,
+          diagnostic: { status: response.status, contentType, routeMode: "wordpress-application-password", responseFormat: "non-json", attempts }
+        }, 502);
+      }
       if (!response.ok) {
         return json({
           ok: false,
           platform: "wordpress",
           message: response.status === 401 || response.status === 403
-            ? "WordPress rejected the credentials or the account lacks the required REST API access."
-            : `WordPress returned HTTP ${response.status}.`,
-          diagnostic: { status: response.status, contentType, finalUrl: response.url, responseFormat: data ? "json" : "non-json", serverMessage: data?.message || data?.code || undefined }
+            ? "WordPress rejected the Application Password. Check WP_USERNAME and WP_APP_PASSWORD, and confirm the user can edit posts."
+            : `WordPress REST returned HTTP ${response.status}. Check that the bridge plugin is active.`,
+          diagnostic: { status: response.status, contentType, routeMode: "wordpress-application-password", responseFormat: "json", attempts, serverMessage: data.message || data.code || undefined }
         }, 502);
       }
-      if (!data) {
+      if (data.ok !== true || data.plugin !== "Zaintok Safe SEO Repair Bridge") {
         return json({
           ok: false,
           platform: "wordpress",
-          message: `WordPress returned a non-JSON response (upstream HTTP ${response.status}; content-type: ${contentType}; final URL: ${(() => { try { const u = new URL(response.url); return u.origin + u.pathname; } catch { return "unavailable"; } })()}). A hosting firewall, security page, or redirect may be intercepting the REST API request.`,
-          diagnostic: { status: response.status, contentType, finalUrl: response.url, responseFormat: "non-json" }
+          message: "WordPress REST responded, but the Zaintok bridge identity was not found. Confirm the bridge plugin is active.",
+          diagnostic: { status: response.status, contentType, routeMode: "wordpress-application-password", responseFormat: "json", bridgeDetected: false, attempts }
         }, 502);
       }
-      return json({ ok: true, platform: "wordpress", message: "WordPress credentials verified. No content was changed.", account: data.name || data.slug || "Authenticated user" });
+      return json({
+        ok: true,
+        platform: "wordpress",
+        message: "WordPress bridge authenticated with the configured Application Password. No content was changed.",
+        bridge: data.plugin,
+        version: data.version,
+        seoPlugin: data.seo_plugin,
+        authentication: "wordpress-application-password"
+      });
     } catch (error) {
       return json({ ok: false, platform: "wordpress", message: error instanceof Error ? error.message : "WordPress connection failed." }, 502);
     }

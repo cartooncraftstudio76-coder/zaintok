@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Zaintok Safe SEO Repair Bridge
  * Description: Authenticated REST bridge for Zaintok SEO metadata preview, backup, apply and rollback.
- * Version: 1.0.0
+ * Version: 1.1.0
  * Author: Zaintok
  */
 
@@ -13,9 +13,103 @@ final class Zaintok_Safe_Repair_Bridge {
 
     public static function init() {
         add_action('rest_api_init', [__CLASS__, 'register_routes']);
+        add_action('admin_menu', [__CLASS__, 'admin_menu']);
+    }
+
+    public static function admin_menu() {
+        add_options_page('Zaintok Connection', 'Zaintok Connection', 'manage_options', 'zaintok-connection', [__CLASS__, 'settings_page']);
+    }
+
+    public static function settings_page() {
+        if (!current_user_can('manage_options')) return;
+        $endpoint = esc_url_raw((string) get_option('zaintok_agent_endpoint', ''));
+        $secret = (string) get_option('zaintok_agent_secret', '');
+        $notice = '';
+        if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['zaintok_agent_save'])) {
+            check_admin_referer('zaintok_agent_save');
+            $new_endpoint = isset($_POST['zaintok_agent_endpoint']) ? esc_url_raw(trim(wp_unslash($_POST['zaintok_agent_endpoint']))) : '';
+            $new_secret = isset($_POST['zaintok_agent_secret']) ? trim((string) wp_unslash($_POST['zaintok_agent_secret'])) : '';
+            $saved_secret = (string) get_option('zaintok_agent_secret', '');
+            if ($new_secret === '') $new_secret = $saved_secret;
+            $parsed = wp_parse_url($new_endpoint);
+            if (!$parsed || empty($parsed['scheme']) || $parsed['scheme'] !== 'https' || empty($parsed['host']) || !empty($parsed['user']) || !empty($parsed['pass']) || !empty($parsed['port']) || strlen($new_secret) < 32) {
+                $notice = 'Enter the HTTPS Zaintok handshake endpoint and the same signing secret (at least 32 characters).';
+            } else {
+                update_option('zaintok_agent_endpoint', $new_endpoint, false);
+                update_option('zaintok_agent_secret', $new_secret, false);
+                $endpoint = $new_endpoint;
+                $secret = $new_secret;
+                $notice = 'Settings saved. Use Test outbound connection to verify the handshake.';
+            }
+        }
+        if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['zaintok_agent_test'])) {
+            check_admin_referer('zaintok_agent_test');
+            $result = self::test_outbound_agent($endpoint, $secret);
+            $notice = is_wp_error($result) ? $result->get_error_message() : 'Connected: Zaintok authenticated this WordPress site. No content was changed.';
+        }
+        echo '<div class="wrap"><h1>Zaintok outbound connection</h1>';
+        if ($notice) echo '<div class="notice notice-info"><p>' . esc_html($notice) . '</p></div>';
+        echo '<p>This outbound test does not edit pages or SEO metadata. Use the WP_AGENT_SECRET configured in Zaintok Cloudflare Pages. Leave the secret field blank to keep the saved secret.</p>';
+        echo '<form method="post">';
+        wp_nonce_field('zaintok_agent_save');
+        echo '<table class="form-table"><tr><th><label for="zaintok_agent_endpoint">Handshake endpoint</label></th><td><input class="regular-text" id="zaintok_agent_endpoint" name="zaintok_agent_endpoint" type="url" value="' . esc_attr($endpoint) . '" placeholder="https://YOUR-ZAINTOK.pages.dev/api/wordpress/agent/handshake" required></td></tr>';
+        echo '<tr><th><label for="zaintok_agent_secret">Signing secret</label></th><td><input class="regular-text" id="zaintok_agent_secret" name="zaintok_agent_secret" type="password" value="" minlength="32" autocomplete="new-password"><p class="description">Keep this secret private. It must match Zaintok WP_AGENT_SECRET.</p></td></tr></table>';
+        echo '<p><button class="button button-primary" name="zaintok_agent_save" value="1">Save connection</button></p></form>';
+        echo '<form method="post">';
+        wp_nonce_field('zaintok_agent_test');
+        echo '<p><button class="button" name="zaintok_agent_test" value="1">Test outbound connection</button></p></form></div>';
+    }
+
+    private static function test_outbound_agent($endpoint, $secret) {
+        if (!$endpoint || strlen($secret) < 32) return new WP_Error('zaintok_agent_not_configured', 'Save the HTTPS endpoint and matching signing secret first.');
+        $site = untrailingslashit(home_url('/'));
+        $timestamp = (string) time();
+        $signature = hash_hmac('sha256', $timestamp . "\\n" . strtolower($site), $secret);
+        $response = wp_remote_post($endpoint, [
+            'timeout' => 15,
+            'redirection' => 0,
+            'headers' => ['Content-Type' => 'application/json', 'Accept' => 'application/json', 'X-Zaintok-Timestamp' => $timestamp, 'X-Zaintok-Signature' => $signature, 'X-Zaintok-Key-Id' => substr(hash('sha256', $secret), 0, 24)],
+            'body' => wp_json_encode(['site_url' => $site]),
+        ]);
+        if (is_wp_error($response)) return new WP_Error('zaintok_agent_request_failed', 'Outbound HTTPS request failed: ' . $response->get_error_message());
+        $status = (int) wp_remote_retrieve_response_code($response);
+        $body = json_decode(wp_remote_retrieve_body($response), true);
+        if ($status !== 200 || !is_array($body) || empty($body['ok'])) {
+            $message = is_array($body) && !empty($body['error']) ? sanitize_text_field($body['error']) : 'Zaintok returned HTTP ' . $status . ' or a non-JSON response.';
+            return new WP_Error('zaintok_agent_rejected', $message);
+        }
+        return $body;
+    }
+
+    public static function can_view_status($request) {
+        // Keep normal authenticated WordPress-admin access, but also allow the
+        // Zaintok server to verify this bridge with the shared agent secret.
+        if (current_user_can('edit_posts')) return true;
+
+        $secret = (string) get_option('zaintok_agent_secret', '');
+        $timestamp = (string) $request->get_header('x-zaintok-timestamp');
+        $signature = strtolower((string) $request->get_header('x-zaintok-signature'));
+        $key_id = strtolower((string) $request->get_header('x-zaintok-key-id'));
+        if (strlen($secret) < 32 || !preg_match('/^\\d{10,13}$/', $timestamp) || !preg_match('/^[a-f0-9]{64}$/', $signature)) return false;
+
+        $millis = strlen($timestamp) === 10 ? ((int) $timestamp * 1000) : (int) $timestamp;
+        if (abs((int) (microtime(true) * 1000) - $millis) > 5 * 60 * 1000) return false;
+
+        $expected_key_id = substr(hash('sha256', $secret), 0, 24);
+        if (!hash_equals($expected_key_id, $key_id)) return false;
+
+        $site = untrailingslashit(home_url('/'));
+        $expected = hash_hmac('sha256', $timestamp . "\\n" . strtolower($site), $secret);
+        return hash_equals($expected, $signature);
     }
 
     public static function register_routes() {
+        register_rest_route(self::NS, '/status', [
+            'methods' => 'GET',
+            'callback' => [__CLASS__, 'status'],
+            'permission_callback' => [__CLASS__, 'can_view_status'],
+        ]);
+
         register_rest_route(self::NS, '/repair', [
             'methods' => 'POST',
             'callback' => [__CLASS__, 'repair'],
@@ -27,6 +121,24 @@ final class Zaintok_Safe_Repair_Bridge {
                 'description' => ['required' => false, 'type' => 'string'],
                 'backup_id' => ['required' => false, 'type' => 'string'],
             ],
+        ]);
+    }
+
+    public static function status() {
+        $seo_plugin = 'none';
+        if (defined('RANK_MATH_VERSION')) {
+            $seo_plugin = 'Rank Math';
+        } elseif (defined('WPSEO_VERSION')) {
+            $seo_plugin = 'Yoast SEO';
+        }
+
+        return rest_ensure_response([
+            'ok' => true,
+            'plugin' => 'Zaintok Safe SEO Repair Bridge',
+            'version' => '1.1.0',
+            'seo_plugin' => $seo_plugin,
+            'can_edit_posts' => current_user_can('edit_posts'),
+            'authenticated_agent' => !current_user_can('edit_posts'),
         ]);
     }
 
