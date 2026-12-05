@@ -154,31 +154,45 @@ export const onRequestPost = async ({ request, env }: Context) => {
         "X-Zaintok-Signature": signature,
         "X-Zaintok-Key-Id": keyId
       };
-      let response = await timedFetch(endpoint.toString(), { headers });
-      let contentType = response.headers.get("content-type") || "unknown";
-      let responseText = await response.text();
+      const attempts: Array<{ route: string; status: number; contentType: string; finalUrl: string; responseFormat: string }> = [];
+      const inspectResponse = async (route: string, url: URL) => {
+        const result = await timedFetch(url.toString(), { headers });
+        const contentType = result.headers.get("content-type") || "unknown";
+        const body = await result.text();
+        const trimmed = body.trim();
+        const isJson = trimmed.startsWith("{") || trimmed.startsWith("[");
+        attempts.push({
+          route,
+          status: result.status,
+          contentType,
+          finalUrl: (() => {
+            try {
+              const final = new URL(result.url || url.toString());
+              return final.origin + final.pathname;
+            } catch { return url.origin + url.pathname; }
+          })(),
+          responseFormat: isJson ? "json" : "non-json"
+        });
+        return { response: result, contentType, body, isJson };
+      };
 
-      // Some shared hosts (including restrictive WordPress hosting layers) serve
-      // their HTML landing/WAF page for pretty REST paths. Retry via WordPress's
-      // built-in rest_route query parameter before declaring the bridge blocked.
-      if (!responseText.trim().startsWith("{") && !responseText.trim().startsWith("[")) {
-        const fallback = new URL(site.toString());
+      let checked = await inspectResponse("pretty-rest", endpoint);
+      // Some shared hosts serve an HTML landing/WAF page for pretty REST paths.
+      // Retry at the actual WordPress site root; WP_SITE_URL may contain a path.
+      if (!checked.isJson) {
+        const fallback = new URL("/", site);
         fallback.searchParams.set("rest_route", "/zaintok/v1/status");
-        const fallbackResponse = await timedFetch(fallback.toString(), { headers });
-        const fallbackType = fallbackResponse.headers.get("content-type") || "unknown";
-        const fallbackText = await fallbackResponse.text();
-        if (fallbackText.trim().startsWith("{") || fallbackText.trim().startsWith("[")) {
-          response = fallbackResponse;
-          contentType = fallbackType;
-          responseText = fallbackText;
-        }
+        checked = await inspectResponse("rest-route-query", fallback);
       }
+      const response = checked.response;
+      const contentType = checked.contentType;
+      const responseText = checked.body;
       if (response.status >= 300 && response.status < 400) {
         return json({
           ok: false,
           platform: "wordpress",
           message: `Zaintok bridge REST endpoint redirected (HTTP ${response.status}). Update WP_SITE_URL to the final canonical HTTPS address, then test again.`,
-          diagnostic: { status: response.status, redirect: "manual", routeMode: "signed-agent" }
+          diagnostic: { status: response.status, redirect: "manual", routeMode: "signed-agent", attempts }
         }, 502);
       }
       let data: { ok?: boolean; plugin?: string; version?: string; seo_plugin?: string; authenticated_agent?: boolean; message?: string; code?: string } | null = null;
@@ -190,7 +204,7 @@ export const onRequestPost = async ({ request, env }: Context) => {
           message: response.status === 401 || response.status === 403
             ? "WordPress rejected the signed bridge check. Confirm WP_AGENT_SECRET matches the secret saved in the WordPress Zaintok Connection settings."
             : `Zaintok bridge returned HTTP ${response.status}. Check that the bridge plugin is active and its REST route is allowed.`,
-          diagnostic: { status: response.status, contentType, routeMode: "signed-agent", responseFormat: data ? "json" : "non-json", serverMessage: data?.message || data?.code || undefined }
+          diagnostic: { status: response.status, contentType, routeMode: "signed-agent", responseFormat: data ? "json" : "non-json", attempts, serverMessage: data?.message || data?.code || undefined }
         }, 502);
       }
       if (!data) {
@@ -198,7 +212,7 @@ export const onRequestPost = async ({ request, env }: Context) => {
           ok: false,
           platform: "wordpress",
           message: `Zaintok bridge returned a non-JSON response (upstream HTTP ${response.status}; content-type: ${contentType}). The hosting layer may be intercepting the REST request.`,
-          diagnostic: { status: response.status, contentType, routeMode: "signed-agent", responseFormat: "non-json" }
+          diagnostic: { status: response.status, contentType, routeMode: "signed-agent", responseFormat: "non-json", attempts }
         }, 502);
       }
       if (data.ok !== true || data.plugin !== "Zaintok Safe SEO Repair Bridge") {
