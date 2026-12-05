@@ -10,6 +10,15 @@ export const onRequestPost = async ({ request, env }: Context) => {
   const secret = env.WP_AGENT_SECRET?.trim() || "";
   if (secret.length < 32) return json({ error: "Secure WordPress agent handshake is not configured on Zaintok." }, 503);
 
+  // Compare a one-way key fingerprint first so we can distinguish a mismatched
+  // shared secret from a canonical-message/signature bug without exposing the secret.
+  const suppliedKeyId = request.headers.get("X-Zaintok-Key-Id") || "";
+  const secretDigest = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(secret)));
+  const expectedKeyId = Array.from(secretDigest, byte => byte.toString(16).padStart(2, "0")).join("").slice(0, 24);
+  if (suppliedKeyId !== expectedKeyId) {
+    return json({ error: "Signing secret mismatch: WordPress and this Zaintok deployment are not using the same WP_AGENT_SECRET." }, 401);
+  }
+
   const timestamp = request.headers.get("X-Zaintok-Timestamp") || "";
   const signature = request.headers.get("X-Zaintok-Signature") || "";
   if (!/^\d{10,13}$/.test(timestamp) || !/^[a-f0-9]{64}$/i.test(signature)) {
