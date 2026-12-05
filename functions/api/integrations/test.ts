@@ -135,7 +135,7 @@ export const onRequestPost = async ({ request, env }: Context) => {
       const site = validWordPressUrl(env.WP_SITE_URL!);
       const endpoint = new URL("/wp-json/zaintok/v1/status", site);
       const timestamp = String(Math.floor(Date.now() / 1000));
-      const message = timestamp + "\\\\n" + site.origin.toLowerCase();
+      const message = timestamp + "\\n" + site.origin.toLowerCase();
       const key = await crypto.subtle.importKey(
         "raw",
         new TextEncoder().encode(agentSecret),
