@@ -61,7 +61,9 @@ export const onRequestPost = async ({ request, env }: Context) => {
       if (!raw) continue;
       let job: any;
       try { job = JSON.parse(raw); } catch { continue; }
-      if (job.status !== "queued" || job.expires_at < Date.now()) continue;
+      if (job.expires_at < Date.now()) continue;
+      if (job.status === "claimed" && Date.now() - (job.claimed_at || 0) > 10 * 60 * 1000) job.status = "queued";
+      if (job.status !== "queued") continue;
       job.status = "claimed";
       job.claimed_at = Date.now();
       await env.WP_REPAIR_QUEUE.put(item.name, JSON.stringify(job), { expirationTtl: 86400 });
