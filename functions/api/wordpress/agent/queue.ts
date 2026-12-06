@@ -1,5 +1,5 @@
 type QueueValue = { get(key: string, type?: "text"): Promise<string | null>; put(key: string, value: string, options?: { expirationTtl?: number }): Promise<void>; list(options?: { prefix?: string; limit?: number; cursor?: string }): Promise<{ keys: { name: string }[]; list_complete: boolean; cursor?: string }> };
-type Env = { WP_REPAIR_QUEUE?: QueueValue; WP_AGENT_SECRET?: string };
+type Env = { WP_REPAIR_QUEUE?: QueueValue; WP_AGENT_SECRET?: string; WP_SITE_URL?: string };
 type Context = { request: Request; env: Env };
 
 function json(data: unknown, status = 200) {
@@ -26,7 +26,7 @@ async function authenticate(request: Request, secret: string, site: string, acti
   const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(secret)));
   const expectedId = Array.from(digest, b => b.toString(16).padStart(2, "0")).join("").slice(0, 24);
   if (!equal(keyId, expectedId)) return false;
-  const expected = await hmac(secret, [timestamp, site.toLowerCase(), action, jobId].join("\n"));
+  const expected = await hmac(secret, [timestamp, site.toLowerCase(), action, jobId].join("\\n"));
   return equal(signature.toLowerCase(), expected);
 }
 function validSite(value: unknown) {
@@ -46,6 +46,8 @@ export const onRequestPost = async ({ request, env }: Context) => {
   let body: any;
   try { body = await request.json(); } catch { return json({ error: "Invalid JSON body." }, 400); }
   const site = validSite(body?.site_url);
+  const configuredSite = validSite(env.WP_SITE_URL);
+  if (!configuredSite || site !== configuredSite) return json({ error: "The polling site does not match the configured WP_SITE_URL." }, 403);
   const action = body?.action === "ack" ? "ack" : body?.action === "poll" ? "poll" : "";
   const jobId = typeof body?.job_id === "string" ? body.job_id : "";
   if (!site || !action || (action === "ack" && !/^[a-f0-9-]{20,80}$/i.test(jobId))) return json({ error: "Invalid site, action, or job ID." }, 400);
