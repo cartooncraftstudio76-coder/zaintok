@@ -11,6 +11,8 @@ type Env = {
   CF_ACCOUNT_ID?: string;
   CF_API_TOKEN?: string;
   CF_PAGES_PROJECT?: string;
+  WP_AGENT_SECRET?: string;
+  WP_REPAIR_QUEUE?: { put(key: string, value: string, options?: { expirationTtl?: number }): Promise<void> };
 };
 
 type Context = { request: Request; env: Env };
@@ -47,6 +49,26 @@ async function verifyApproval(env: Env, token: string, expected: Record<string, 
     for (const [key, value] of Object.entries(expected)) if (data[key] !== value) return false;
     return await crypto.subtle.verify("HMAC", key, decode(parts[1]), new TextEncoder().encode(parts[0]));
   } catch { return false; }
+}
+async function enqueueWordPressRepair(env: Env, targetUrl: string, action: "apply" | "rollback", title: string, description: string, backupId: string) {
+  if (!env.WP_REPAIR_QUEUE || !env.WP_AGENT_SECRET || env.WP_AGENT_SECRET.length < 32) {
+    throw new Error("WordPress outbound repair queue is not configured. Check WP_REPAIR_QUEUE binding and WP_AGENT_SECRET.");
+  }
+  if (!env.WP_SITE_URL) throw new Error("WP_SITE_URL is not configured.");
+  const site = safeSiteUrl(env.WP_SITE_URL);
+  const target = safeSiteUrl(targetUrl);
+  if (site.origin !== target.origin) throw new Error("The target URL must belong to the connected WordPress site.");
+  const id = crypto.randomUUID();
+  const key = "site:" + encodeURIComponent(site.origin.toLowerCase()) + ":job:" + id;
+  const job = {
+    id, site: site.origin, action, target: target.toString(),
+    title: action === "apply" ? title : "",
+    description: action === "apply" ? description : "",
+    backup_id: action === "rollback" ? backupId : "",
+    status: "queued", created_at: Date.now(), expires_at: Date.now() + 15 * 60 * 1000
+  };
+  await env.WP_REPAIR_QUEUE.put(key, JSON.stringify(job), { expirationTtl: 86400 });
+  return { queued: true, verified: false, platform: "wordpress", job_id: id, status: "queued", message: "Approved repair is queued for the WordPress site. It will be applied only when the authenticated WordPress agent polls the queue; verification result will follow." };
 }
 function escapeHtml(value: string) {
   return value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
@@ -215,13 +237,13 @@ export const onRequestPost = async ({ request, env }: Context) => {
         const approval_token = await signApproval(env, { ...approvalScope, exp: Date.now() + 5 * 60 * 1000 });
         return json({ ...preview, approval_token, approval_expires_in_seconds: 300 });
       }
-      if (body?.action === "rollback") return json(await wordpressRepair(env, target, "", "", "rollback", backupId));
+      if (body?.action === "rollback") return json(await enqueueWordPressRepair(env, target, "rollback", "", "", backupId));
       if (body?.action === "preview") {
         const preview = await wordpressRepair(env, target, title, description, "preview");
         const approval_token = await signApproval(env, { ...approvalScope, exp: Date.now() + 5 * 60 * 1000 });
         return json({ ...preview, approval_token, approval_expires_in_seconds: 300 });
       }
-      return json(await wordpressRepair(env, target, title, description, "apply"));
+      return json(await enqueueWordPressRepair(env, target, "apply", title, description, ""));
     }
     if (platform === "cloudflare-pages") {
       if (body?.action === "preview") {
