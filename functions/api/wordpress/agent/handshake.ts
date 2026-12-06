@@ -52,6 +52,6 @@ export const onRequestPost = async ({ request, env }: Context) => {
     platform: "wordpress-agent",
     message: "Authenticated outbound connection received. No website content was read or changed.",
     site: site.origin,
-    capabilities: { handshake: true, queued_repairs: false }
+    capabilities: { handshake: true, queued_repairs: Boolean(env.WP_REPAIR_QUEUE && env.WP_AGENT_SECRET) }
   });
 };
