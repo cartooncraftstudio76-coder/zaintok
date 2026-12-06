@@ -48,12 +48,30 @@ export const onRequestPost = async ({ request, env }: Context) => {
   const site = validSite(body?.site_url);
   const configuredSite = validSite(env.WP_SITE_URL);
   if (!configuredSite || site !== configuredSite) return json({ error: "The polling site does not match the configured WP_SITE_URL." }, 403);
-  const action = body?.action === "ack" ? "ack" : body?.action === "poll" ? "poll" : "";
+  const action = body?.action === "ack" ? "ack" : body?.action === "poll" ? "poll" : body?.action === "status" ? "status" : "";
   const jobId = typeof body?.job_id === "string" ? body.job_id : "";
   if (!site || !action || (action === "ack" && !/^[a-f0-9-]{20,80}$/i.test(jobId))) return json({ error: "Invalid site, action, or job ID." }, 400);
   if (!(await authenticate(request, env.WP_AGENT_SECRET, site, action, jobId))) return json({ error: "Agent signature rejected or expired." }, 401);
 
   const prefix = "site:" + encodeURIComponent(site) + ":job:";
+  if (action === "status") {
+    const listed = await env.WP_REPAIR_QUEUE.list({ prefix, limit: 100 });
+    let queued = 0, claimed = 0, completed = 0, failed = 0;
+    for (const item of listed.keys) {
+      const raw = await env.WP_REPAIR_QUEUE.get(item.name);
+      if (!raw) continue;
+      try {
+        const job: any = JSON.parse(raw);
+        if (job.expires_at && job.expires_at < Date.now()) continue;
+        if (job.status === "queued") queued++;
+        else if (job.status === "claimed") claimed++;
+        else if (job.status === "completed") completed++;
+        else if (job.status === "failed") failed++;
+      } catch { /* Ignore malformed queue records in diagnostics. */ }
+    }
+    return json({ ok: true, queue: "available", site, counts: { queued, claimed, completed, failed }, list_complete: listed.list_complete });
+  }
+
   if (action === "poll") {
     const listed = await env.WP_REPAIR_QUEUE.list({ prefix, limit: 20 });
     for (const item of listed.keys) {
