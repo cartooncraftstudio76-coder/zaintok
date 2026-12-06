@@ -118,24 +118,40 @@ export const onRequestPost = async ({ request, env }: Context) => {
   }
 
   if (body.platform === "wordpress") {
-    const required = ["WP_SITE_URL", "WP_USERNAME", "WP_APP_PASSWORD"] as const;
+    // The bridge already supports a signed shared-secret status check. Use it
+    // instead of HTTP Basic Authorization, which some shared hosts intercept
+    // and replace with an HTML page before WordPress REST can respond.
+    const required = ["WP_SITE_URL", "WP_AGENT_SECRET"] as const;
     const missing = required.filter(name => !env[name]?.trim());
     if (missing.length) {
       return json({
         ok: false,
         platform: "wordpress",
-        message: "WordPress connection testing requires the same Application Password credentials used by the repair executor.",
-        diagnostic: { missingSecrets: missing, authentication: "wordpress-application-password" }
+        message: "WordPress bridge verification requires WP_SITE_URL and the matching WP_AGENT_SECRET used by the bridge.",
+        diagnostic: { missingSecrets: missing, authentication: "signed-agent-secret" }
       }, 400);
     }
 
     try {
       const site = validWordPressUrl(env.WP_SITE_URL!);
-      const auth = btoa(unescape(encodeURIComponent(env.WP_USERNAME!.trim() + ":" + env.WP_APP_PASSWORD!.replace(/\\s/g, ""))));
+      const secret = env.WP_AGENT_SECRET!.trim();
+      if (secret.length < 32) {
+        return json({ ok: false, platform: "wordpress", message: "WP_AGENT_SECRET must contain at least 32 characters." }, 400);
+      }
+      const timestamp = String(Math.floor(Date.now() / 1000));
+      const encoder = new TextEncoder();
+      const keyIdBytes = new Uint8Array(await crypto.subtle.digest("SHA-256", encoder.encode(secret)));
+      const keyId = Array.from(keyIdBytes, byte => byte.toString(16).padStart(2, "0")).join("").slice(0, 24);
+      const key = await crypto.subtle.importKey("raw", encoder.encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+      const message = timestamp + "\\n" + site.origin.toLowerCase();
+      const signatureBytes = new Uint8Array(await crypto.subtle.sign("HMAC", key, encoder.encode(message)));
+      const signature = Array.from(signatureBytes, byte => byte.toString(16).padStart(2, "0")).join("");
       const headers = {
         Accept: "application/json",
-        Authorization: `Basic ${auth}`,
-        "User-Agent": "Zaintok-Integration-Check/2.0"
+        "X-Zaintok-Timestamp": timestamp,
+        "X-Zaintok-Signature": signature,
+        "X-Zaintok-Key-Id": keyId,
+        "User-Agent": "Zaintok-Integration-Check/2.1"
       };
       const endpoint = new URL("/wp-json/zaintok/v1/status", site);
       const attempts: Array<{ route: string; status: number; contentType: string; finalUrl: string; responseFormat: string }> = [];
@@ -155,7 +171,7 @@ export const onRequestPost = async ({ request, env }: Context) => {
           })(),
           responseFormat: parsed ? "json" : "non-json"
         });
-        return { response: result, contentType, bodyText, parsed };
+        return { response: result, contentType, parsed };
       };
 
       let checked = await inspectResponse("pretty-rest", endpoint);
@@ -170,8 +186,8 @@ export const onRequestPost = async ({ request, env }: Context) => {
         return json({
           ok: false,
           platform: "wordpress",
-          message: `WordPress REST returned HTML instead of JSON (HTTP ${response.status}; ${contentType}). The hosting firewall or redirect is intercepting the request before the bridge can answer.`,
-          diagnostic: { status: response.status, contentType, routeMode: "wordpress-application-password", responseFormat: "non-json", attempts }
+          message: `WordPress REST returned a non-JSON response (HTTP ${response.status}; ${contentType}) even with signed bridge authentication. Check the hosting firewall or REST rewrite handling.`,
+          diagnostic: { status: response.status, contentType, routeMode: "signed-agent-secret", responseFormat: "non-json", attempts }
         }, 502);
       }
       if (!response.ok) {
@@ -179,9 +195,9 @@ export const onRequestPost = async ({ request, env }: Context) => {
           ok: false,
           platform: "wordpress",
           message: response.status === 401 || response.status === 403
-            ? "WordPress rejected the Application Password. Check WP_USERNAME and WP_APP_PASSWORD, and confirm the user can edit posts."
+            ? "WordPress rejected the signed WP_AGENT_SECRET. Confirm the exact same secret is saved in the WordPress bridge and this Preview deployment."
             : `WordPress REST returned HTTP ${response.status}. Check that the bridge plugin is active.`,
-          diagnostic: { status: response.status, contentType, routeMode: "wordpress-application-password", responseFormat: "json", attempts, serverMessage: data.message || data.code || undefined }
+          diagnostic: { status: response.status, contentType, routeMode: "signed-agent-secret", responseFormat: "json", attempts, serverMessage: data.message || data.code || undefined }
         }, 502);
       }
       if (data.ok !== true || data.plugin !== "Zaintok Safe SEO Repair Bridge") {
@@ -189,17 +205,17 @@ export const onRequestPost = async ({ request, env }: Context) => {
           ok: false,
           platform: "wordpress",
           message: "WordPress REST responded, but the Zaintok bridge identity was not found. Confirm the bridge plugin is active.",
-          diagnostic: { status: response.status, contentType, routeMode: "wordpress-application-password", responseFormat: "json", bridgeDetected: false, attempts }
+          diagnostic: { status: response.status, contentType, routeMode: "signed-agent-secret", responseFormat: "json", bridgeDetected: false, attempts }
         }, 502);
       }
       return json({
         ok: true,
         platform: "wordpress",
-        message: "WordPress bridge authenticated with the configured Application Password. No content was changed.",
+        message: "WordPress bridge authenticated with the signed WP_AGENT_SECRET. No content was changed.",
         bridge: data.plugin,
         version: data.version,
         seoPlugin: data.seo_plugin,
-        authentication: "wordpress-application-password"
+        authentication: "signed-agent-secret"
       });
     } catch (error) {
       return json({ ok: false, platform: "wordpress", message: error instanceof Error ? error.message : "WordPress connection failed." }, 502);
