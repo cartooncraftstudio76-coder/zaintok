@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Zaintok Safe SEO Repair Bridge
  * Description: Authenticated REST bridge for Zaintok SEO metadata preview, backup, apply and rollback.
- * Version: 1.1.0
+ * Version: 1.2.0
  * Author: Zaintok
  */
 
@@ -14,6 +14,14 @@ final class Zaintok_Safe_Repair_Bridge {
     public static function init() {
         add_action('rest_api_init', [__CLASS__, 'register_routes']);
         add_action('admin_menu', [__CLASS__, 'admin_menu']);
+        add_filter('cron_schedules', [__CLASS__, 'cron_schedules']);
+        add_action('zaintok_process_repair_queue', [__CLASS__, 'process_repair_queue']);
+        if (!wp_next_scheduled('zaintok_process_repair_queue')) wp_schedule_event(time() + 60, 'zaintok_five_minutes', 'zaintok_process_repair_queue');
+    }
+
+    public static function cron_schedules($schedules) {
+        $schedules['zaintok_five_minutes'] = ['interval' => 300, 'display' => 'Every five minutes'];
+        return $schedules;
     }
 
     public static function admin_menu() {
@@ -81,6 +89,101 @@ final class Zaintok_Safe_Repair_Bridge {
         return $body;
     }
 
+    private static function queue_endpoint() {
+        $endpoint = (string) get_option('zaintok_agent_endpoint', '');
+        return preg_replace('~/handshake/?$~', '/queue', $endpoint);
+    }
+
+    private static function queue_request($action, $job_id = '', $result = null) {
+        $endpoint = self::queue_endpoint();
+        $secret = (string) get_option('zaintok_agent_secret', '');
+        if (!$endpoint || $endpoint === (string) get_option('zaintok_agent_endpoint', '') || strlen($secret) < 32) return new WP_Error('zaintok_queue_config', 'Save a valid Zaintok handshake endpoint and shared signing secret first.');
+        $site = untrailingslashit(home_url('/'));
+        $timestamp = (string) time();
+        $signature = hash_hmac('sha256', $timestamp . "\\n" . strtolower($site) . "\\n" . $action . "\\n" . $job_id, $secret);
+        $body = ['site_url' => $site, 'action' => $action, 'job_id' => $job_id];
+        if ($result !== null) $body['result'] = $result;
+        $response = wp_remote_post($endpoint, [
+            'timeout' => 20, 'redirection' => 0,
+            'headers' => ['Content-Type' => 'application/json', 'Accept' => 'application/json', 'X-Zaintok-Timestamp' => $timestamp, 'X-Zaintok-Signature' => $signature, 'X-Zaintok-Key-Id' => substr(hash('sha256', $secret), 0, 24)],
+            'body' => wp_json_encode($body),
+        ]);
+        if (is_wp_error($response)) return $response;
+        $code = (int) wp_remote_retrieve_response_code($response);
+        $data = json_decode(wp_remote_retrieve_body($response), true);
+        if ($code !== 200 || !is_array($data)) return new WP_Error('zaintok_queue_http', 'Zaintok queue returned HTTP ' . $code . ' or invalid JSON.');
+        return $data;
+    }
+
+    public static function process_repair_queue() {
+        $poll = self::queue_request('poll');
+        if (is_wp_error($poll) || empty($poll['job']) || !is_array($poll['job'])) return;
+        $job = $poll['job'];
+        $job_id = isset($job['id']) ? sanitize_text_field($job['id']) : '';
+        $result = self::execute_agent_job($job);
+        $ack = [
+            'ok' => !is_wp_error($result),
+            'message' => is_wp_error($result) ? $result->get_error_message() : 'Approved repair applied and read-back verified.',
+            'backup_id' => !is_wp_error($result) && !empty($result['backup_id']) ? $result['backup_id'] : '',
+        ];
+        self::queue_request('ack', $job_id, $ack);
+    }
+
+    private static function execute_agent_job($job) {
+        $action = isset($job['action']) ? sanitize_key($job['action']) : '';
+        $target = isset($job['target']) ? esc_url_raw($job['target']) : '';
+        $post_id = self::target_id_from_url($target);
+        if (!$post_id) return new WP_Error('zaintok_queue_target', 'Queued target did not match a page or post on this WordPress site.');
+        $keys = self::seo_keys();
+        if (is_wp_error($keys)) return $keys;
+
+        if ($action === 'apply') {
+            $title = sanitize_text_field(isset($job['title']) ? $job['title'] : '');
+            $description = sanitize_textarea_field(isset($job['description']) ? $job['description'] : '');
+            if (strlen($title) < 10 || strlen($title) > 70 || strlen($description) < 50 || strlen($description) > 180) return new WP_Error('zaintok_queue_invalid', 'Queued SEO title or description is outside the permitted length.');
+            $current = ['title' => (string) get_post_meta($post_id, $keys['title'], true), 'description' => (string) get_post_meta($post_id, $keys['description'], true)];
+            $backup_id = wp_generate_uuid4();
+            $backup = ['post_id' => $post_id, 'keys' => ['title' => $keys['title'], 'description' => $keys['description']], 'values' => $current, 'created_at' => gmdate('c'), 'created_by' => 0, 'agent_job_id' => sanitize_text_field($job['id'])];
+            if (!add_option('zaintok_repair_backup_' . $backup_id, $backup, '', false)) return new WP_Error('zaintok_backup_failed', 'Could not create backup; no SEO metadata was changed.');
+            update_post_meta($post_id, $keys['title'], $title);
+            update_post_meta($post_id, $keys['description'], $description);
+            $verified = (string) get_post_meta($post_id, $keys['title'], true) === $title && (string) get_post_meta($post_id, $keys['description'], true) === $description;
+            if (!$verified) {
+                update_post_meta($post_id, $keys['title'], $current['title']);
+                update_post_meta($post_id, $keys['description'], $current['description']);
+                return new WP_Error('zaintok_verify_failed', 'Read-back verification failed; original SEO metadata was restored.');
+            }
+            return ['backup_id' => $backup_id];
+        }
+
+        if ($action === 'rollback') {
+            $backup_id = sanitize_text_field(isset($job['backup_id']) ? $job['backup_id'] : '');
+            if (!wp_is_uuid($backup_id)) return new WP_Error('zaintok_backup_invalid', 'Rollback backup ID is invalid.');
+            $option_key = 'zaintok_repair_backup_' . $backup_id;
+            $backup = get_option($option_key);
+            if (!is_array($backup) || (int) $backup['post_id'] !== $post_id || !empty($backup['rolled_back_at'])) return new WP_Error('zaintok_backup_missing', 'Rollback backup is missing, mismatched or already used.');
+            update_post_meta($post_id, $backup['keys']['title'], $backup['values']['title']);
+            update_post_meta($post_id, $backup['keys']['description'], $backup['values']['description']);
+            $verified = (string) get_post_meta($post_id, $backup['keys']['title'], true) === (string) $backup['values']['title'] && (string) get_post_meta($post_id, $backup['keys']['description'], true) === (string) $backup['values']['description'];
+            if (!$verified) return new WP_Error('zaintok_rollback_verify_failed', 'Rollback read-back verification failed.');
+            $backup['rolled_back_at'] = gmdate('c');
+            update_option($option_key, $backup, false);
+            return ['backup_id' => $backup_id];
+        }
+        return new WP_Error('zaintok_queue_action', 'Unsupported queued repair action.');
+    }
+
+    private static function target_id_from_url($url) {
+        $url = esc_url_raw((string) $url);
+        $home = wp_parse_url(home_url('/'));
+        $target = wp_parse_url($url);
+        if (empty($target['host']) || strtolower($target['host']) !== strtolower($home['host']) || (isset($target['scheme']) && $target['scheme'] !== 'https')) return 0;
+        $path = isset($target['path']) ? trim($target['path'], '/') : '';
+        if ($path === '') return (int) get_option('page_on_front');
+        $post = get_page_by_path($path, OBJECT, ['page', 'post']);
+        return $post ? (int) $post->ID : 0;
+    }
+
     public static function can_view_status($request) {
         // Keep normal authenticated WordPress-admin access, but also allow the
         // Zaintok server to verify this bridge with the shared agent secret.
@@ -135,7 +238,8 @@ final class Zaintok_Safe_Repair_Bridge {
         return rest_ensure_response([
             'ok' => true,
             'plugin' => 'Zaintok Safe SEO Repair Bridge',
-            'version' => '1.1.0',
+            'version' => '1.2.0',
+            'queued_repairs' => true,
             'seo_plugin' => $seo_plugin,
             'can_edit_posts' => current_user_can('edit_posts'),
             'authenticated_agent' => !current_user_can('edit_posts'),
