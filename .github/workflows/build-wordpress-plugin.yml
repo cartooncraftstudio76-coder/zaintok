@@ -1,0 +1,35 @@
+name: Build WordPress plugin ZIP
+
+on:
+  push:
+    branches:
+      - fix/npm-babel-404
+    paths:
+      - 'wordpress-plugin/**'
+      - '.github/workflows/build-wordpress-plugin.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Validate plugin
+        run: php -l wordpress-plugin/zaintok-safe-repair-bridge.php
+      - name: Package plugin
+        run: |
+          mkdir -p dist/zaintok-safe-repair-bridge
+          cp wordpress-plugin/zaintok-safe-repair-bridge.php dist/zaintok-safe-repair-bridge/
+          cd dist
+          zip -r zaintok-safe-repair-bridge-1.2.1.zip zaintok-safe-repair-bridge
+      - name: Upload ZIP artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: zaintok-safe-repair-bridge-1.2.1
+          path: dist/zaintok-safe-repair-bridge-1.2.1.zip
+          if-no-files-found: error
+          retention-days: 14
