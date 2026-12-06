@@ -50,6 +50,16 @@ final class Zaintok_Safe_Repair_Bridge {
                 $notice = 'Settings saved. Use Test outbound connection to verify the handshake.';
             }
         }
+        if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['zaintok_queue_test'])) {
+            check_admin_referer('zaintok_queue_test');
+            $result = self::queue_request('status');
+            if (is_wp_error($result)) {
+                $notice = 'Queue test failed: ' . $result->get_error_message();
+            } else {
+                $counts = isset($result['counts']) && is_array($result['counts']) ? $result['counts'] : [];
+                $notice = 'Queue connected. Pending: ' . (int) ($counts['queued'] ?? 0) . ', processing: ' . (int) ($counts['claimed'] ?? 0) . ', completed: ' . (int) ($counts['completed'] ?? 0) . ', failed: ' . (int) ($counts['failed'] ?? 0) . '.';
+            }
+        }
         if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['zaintok_agent_test'])) {
             check_admin_referer('zaintok_agent_test');
             $result = self::test_outbound_agent($endpoint, $secret);
@@ -65,7 +75,10 @@ final class Zaintok_Safe_Repair_Bridge {
         echo '<p><button class="button button-primary" name="zaintok_agent_save" value="1">Save connection</button></p></form>';
         echo '<form method="post">';
         wp_nonce_field('zaintok_agent_test');
-        echo '<p><button class="button" name="zaintok_agent_test" value="1">Test outbound connection</button></p></form></div>';
+        echo '<p><button class="button" name="zaintok_agent_test" value="1">Test outbound connection</button></p></form>';
+        echo '<form method="post">';
+        wp_nonce_field('zaintok_queue_test');
+        echo '<p><button class="button" name="zaintok_queue_test" value="1">Test repair queue</button></p></form></div>';
     }
 
     private static function test_outbound_agent($endpoint, $secret) {
