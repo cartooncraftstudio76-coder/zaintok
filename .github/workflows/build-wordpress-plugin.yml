@@ -1,4 +1,5 @@
 name: Build WordPress plugin ZIP
+# Rebuild artifact for current queue diagnostics plugin
 
 on:
   push:
