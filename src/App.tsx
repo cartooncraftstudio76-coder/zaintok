@@ -176,6 +176,21 @@ export default function App() {
   const [integrationKey, setIntegrationKey] = useState('')
   const [integrationTesting, setIntegrationTesting] = useState('')
   const [integrationResult, setIntegrationResult] = useState<Record<string, any>>({})
+  const [agentDashboard, setAgentDashboard] = useState<any>(null)
+  const [agentDashboardLoading, setAgentDashboardLoading] = useState(false)
+  async function loadAgentDashboard() {
+    if (!integrationKey.trim()) { setNotice('Enter INTEGRATION_ADMIN_KEY first.'); return }
+    setAgentDashboardLoading(true)
+    try {
+      const response = await fetch('/api/wordpress/agent/dashboard', { headers: { 'X-Zaintok-Admin-Key': integrationKey }, cache: 'no-store' })
+      const data = await response.json()
+      if (!response.ok || data.ok !== true) throw new Error(data.error || 'Status request failed.')
+      setAgentDashboard(data)
+      setNotice('WordPress status refreshed.')
+    } catch (error) { setAgentDashboard(null); setNotice(error instanceof Error ? error.message : 'Status request failed.') }
+    finally { setAgentDashboardLoading(false) }
+  }
+
   const [repairPlatform, setRepairPlatform] = useState('cloudflare-pages')
   const [repairFilePath, setRepairFilePath] = useState('index.html')
   const [selectedRepairUrl, setSelectedRepairUrl] = useState('')
