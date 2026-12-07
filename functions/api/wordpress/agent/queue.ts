@@ -48,12 +48,27 @@ export const onRequestPost = async ({ request, env }: Context) => {
   const site = validSite(body?.site_url);
   const configuredSite = validSite(env.WP_SITE_URL);
   if (!configuredSite || site !== configuredSite) return json({ error: "The polling site does not match the configured WP_SITE_URL." }, 403);
-  const action = body?.action === "ack" ? "ack" : body?.action === "poll" ? "poll" : body?.action === "status" ? "status" : "";
+  const action = body?.action === "ack" ? "ack" : body?.action === "poll" ? "poll" : body?.action === "status" ? "status" : body?.action === "heartbeat" ? "heartbeat" : "";
   const jobId = typeof body?.job_id === "string" ? body.job_id : "";
   if (!site || !action || (action === "ack" && !/^[a-f0-9-]{20,80}$/i.test(jobId))) return json({ error: "Invalid site, action, or job ID." }, 400);
   if (!(await authenticate(request, env.WP_AGENT_SECRET, site, action, jobId))) return json({ error: "Agent signature rejected or expired." }, 401);
 
   const prefix = "site:" + encodeURIComponent(site) + ":job:";
+  if (action === "heartbeat") {
+    const incoming = body?.result && typeof body.result === "object" ? body.result : {};
+    const safeStatus = {
+      plugin: typeof incoming.plugin === "string" ? incoming.plugin.slice(0, 100) : "",
+      version: typeof incoming.version === "string" ? incoming.version.slice(0, 30) : "",
+      wordpress: typeof incoming.wordpress === "string" ? incoming.wordpress.slice(0, 30) : "",
+      php: typeof incoming.php === "string" ? incoming.php.slice(0, 30) : "",
+      seo_plugin: typeof incoming.seo_plugin === "string" ? incoming.seo_plugin.slice(0, 50) : "",
+      queue_worker: typeof incoming.queue_worker === "string" ? incoming.queue_worker.slice(0, 30) : "",
+      sent_at: typeof incoming.sent_at === "string" ? incoming.sent_at.slice(0, 40) : new Date().toISOString(),
+      received_at: new Date().toISOString()
+    };
+    await env.WP_REPAIR_QUEUE.put("site:" + encodeURIComponent(site) + ":status", JSON.stringify(safeStatus), { expirationTtl: 60 * 60 * 24 * 14 });
+    return json({ ok: true, status: "received", site, received_at: safeStatus.received_at });
+  }
   if (action === "status") {
     const listed = await env.WP_REPAIR_QUEUE.list({ prefix, limit: 100 });
     let queued = 0, claimed = 0, completed = 0, failed = 0;
