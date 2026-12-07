@@ -521,49 +521,17 @@ export default function App() {
                   {crawlResult.brokenLinks?.length > 0 && <div className="crawl-broken"><b>Pages with fetch errors / broken responses</b>{crawlResult.brokenLinks.map((item: any) => <p key={item.url}>{item.status || 'Error'} · {item.url}</p>)}</div>}
                 </section>}
         {!crawlResult && <section className="panel"><b>No crawl report yet</b><p>Start a full website crawl to see crawled pages, warnings, errors and root-cause analysis here.</p></section>}
-      </div> : active === 'Website Integrations' ? <div className="content repair-view">
-        <div className="welcome-row"><div><div className="eyebrow"><Globe2 size={14}/> SECURE PLATFORM CONNECTIONS</div><h1>Website Integrations</h1><p className="subhead">Connect WordPress and Cloudflare + GitHub to prepare controlled repairs.</p></div><span className="workflow-badge">INTEGRATIONS 1.0</span></div>
-        <section className="repair-banner"><div className="repair-banner-icon"><ShieldCheck size={22}/></div><div><b>Credentials stay server-side</b><p>Never paste passwords or API tokens into chat or website URLs. Add them as encrypted Cloudflare Pages environment secrets.</p></div></section>
-        <section className="panel" style={{marginBottom:18,padding:18}}>
-          <div className="repair-toolbar"><div><h3>Private connection test access</h3><p>For a single-owner test workspace only. This key is checked server-side and is not saved by Zaintok.</p></div><span className="workflow-badge">READ-ONLY</span></div>
-          <input type="password" value={integrationKey} onChange={e=>setIntegrationKey(e.target.value)} placeholder="Enter INTEGRATION_ADMIN_KEY" autoComplete="off" style={{width:'100%',maxWidth:460,marginTop:10}} />
-          <p className="muted-label" style={{marginTop:8}}>First add INTEGRATION_ADMIN_KEY as an encrypted Cloudflare Pages secret. Never use this single-key mode for public multi-user accounts.</p>
-          {Object.entries(integrationResult).filter(([, value]) => value).map(([platform, value]: [string, any]) => <div key={platform} role="status" style={{marginTop:12,padding:12,borderRadius:10,border:'1px solid var(--border, #dbe3ef)',background:value.ok?'#effaf4':'#fff7ed',color:'#172033'}}>
-            <b>{platform.toUpperCase()} test · {value.ok ? 'Connected' : 'Needs attention'}</b>
-            <p style={{margin:'5px 0 0'}}>{value.message || value.error || 'The test returned no details.'}</p>
-            {value.httpStatus && <small>HTTP {value.httpStatus}</small>}
-            {value.diagnostic?.attempts?.length > 0 && <details style={{marginTop:8}}>
-              <summary>WordPress connection diagnostics</summary>
-              <ul style={{margin:'6px 0 0',paddingLeft:20}}>
-                {value.diagnostic.attempts.map((attempt:any, index:number) => <li key={index}>
-                  <b>{attempt.route}</b>: HTTP {attempt.status} · {attempt.contentType} · {attempt.responseFormat}
-                  <br/><small>{attempt.finalUrl}</small>
-                </li>)}
-              </ul>
-            </details>}
-          </div>)}
-        </section>
-        <div className="repair-summary-grid">
-          <div><small>WORDPRESS</small><b>Connector setup</b><p>Application Password + site URL</p></div>
-          <div><small>CLOUDFLARE PAGES</small><b>Connector setup</b><p>Account ID + API token</p></div>
-          <div><small>GITHUB</small><b>Connector setup</b><p>Fine-grained repository token</p></div>
-          <div><small>REPAIR SAFETY</small><b>Approval required</b><p>No silent publishing</p></div>
-        </div>
-        <div className="repair-list">
-          <article className="repair-card"><div className="repair-card-top"><div><span className="repair-category approval">WORDPRESS</span><h4>WordPress site connection</h4></div><span className="priority priority-medium">Not connected</span></div>
-            <p>Use a dedicated WordPress user with only the permissions needed for approved SEO updates. Generate an Application Password from that user's profile.</p>
-            <div className="repair-action"><small>CLOUDFLARE PAGES ENVIRONMENT SECRETS</small><p><code>WP_SITE_URL</code> · <code>WP_USERNAME</code> · <code>WP_APP_PASSWORD</code></p><small>For multiple sites, credentials must be stored per authenticated workspace; global single-site secrets are only suitable for a private test environment.</small></div>
-            <div className="repair-card-footer"><span>{integrationResult.wordpress?.message || 'Read-only credential check; no changes are made.'}</span><div style={{display:'flex',gap:8,flexWrap:'wrap'}}><button disabled={integrationTesting==='wordpress'} onClick={()=>testIntegration('wordpress')}>{integrationTesting==='wordpress'?'Testing…':'Test WordPress'}</button><button onClick={()=>setNotice('WordPress setup: create a dedicated user, generate an Application Password, then add WP_SITE_URL, WP_USERNAME and WP_APP_PASSWORD as encrypted Cloudflare Pages secrets. Never paste credentials here.')}>Show setup steps</button></div></div>
-          </article>
-          <article className="repair-card"><div className="repair-card-top"><div><span className="repair-category approval">CLOUDFLARE + GITHUB</span><h4>Static website connection</h4></div><span className="priority priority-medium">Not connected</span></div>
-            <p>Repairs should be committed to a separate branch first, built and previewed, then merged only after approval. Rollback uses a prior verified commit.</p>
-            <div className="repair-action"><small>REQUIRED SERVER-SIDE SECRETS</small><p><code>GITHUB_TOKEN</code> · <code>GITHUB_OWNER</code> · <code>GITHUB_REPO</code> · <code>CF_ACCOUNT_ID</code> · <code>CF_API_TOKEN</code></p><small>Use least-privilege access limited to the target repository and required Pages operations.</small></div>
-            <div className="repair-card-footer"><span>{integrationResult.github?.message || integrationResult.cloudflare?.message || 'Read-only access checks; no branch, commit or deployment is created.'}</span><div style={{display:'flex',gap:8,flexWrap:'wrap'}}><button disabled={integrationTesting==='github'} onClick={()=>testIntegration('github')}>{integrationTesting==='github'?'Testing…':'Test GitHub'}</button><button disabled={integrationTesting==='cloudflare'} onClick={()=>testIntegration('cloudflare')}>{integrationTesting==='cloudflare'?'Testing…':'Test Cloudflare'}</button><button onClick={()=>setNotice('GitHub setup: create a fine-grained token restricted to the target repository. Cloudflare token should be limited to the target account and Pages project. Add GITHUB_TOKEN, GITHUB_OWNER, GITHUB_REPO, CF_ACCOUNT_ID and CF_API_TOKEN as encrypted Cloudflare Pages secrets.')}>Show setup steps</button></div></div>
-          </article>
-        </div>
-        {notice && <div className="notice">{notice}</div>}
-        <section className="repair-safety-note"><LockKeyhole size={17}/><div><b>Connection status & safety</b><p>Connection tests only verify read access. WordPress user identity, GitHub repository metadata and Cloudflare Pages project access may be displayed; no website content, branch, commit or deployment is changed. Write access remains disabled until authenticated per-workspace credential storage, backups, approval records, audit logs, preview diffs, verification and rollback are implemented and tested.</p></div></section>
-      </div> : active === 'AI Repair Center' ? <div className="content repair-view">
+      </div> : active === 'Website Integrations' ?  <div className="content repair-view">
+  <div className="welcome-row"><div><div className="eyebrow"><Globe2 size={14}/> SECURE PLATFORM CONNECTIONS</div><h1>Website Integrations</h1><p className="subhead">Monitor authenticated WordPress agents and controlled repair queues.</p></div><span className="workflow-badge">AGENT STATUS 1.1</span></div>
+  <section className="repair-banner"><div className="repair-banner-icon"><ShieldCheck size={22}/></div><div><b>Outbound connection architecture</b><p>WordPress sends signed heartbeats to Zaintok and polls only for approved repair jobs.</p></div></section>
+  <section className="panel" style={{marginBottom:18,padding:18}}><div className="repair-toolbar"><div><h3>Private workspace access</h3><p>Enter the existing INTEGRATION_ADMIN_KEY. It is sent only in the request header.</p></div><span className="workflow-badge">PRIVATE</span></div><div style={{display:"flex",gap:10,flexWrap:"wrap",alignItems:"center",marginTop:12}}><input type="password" value={integrationKey} onChange={e=>{setIntegrationKey(e.target.value);setAgentDashboard(null)}} placeholder="INTEGRATION_ADMIN_KEY" autoComplete="off" style={{width:"100%",maxWidth:420}}/><button disabled={agentDashboardLoading} onClick={loadAgentDashboard}>{agentDashboardLoading?"Loading…":"Refresh WordPress status"}</button></div></section>
+  <section className="panel" style={{marginBottom:18,padding:18}}><div className="repair-toolbar"><div><h3>WordPress agent heartbeat</h3><p>Last signed status reported by the WordPress plugin.</p></div><span className={agentDashboard?.connection==="online"?"priority priority-low":"priority priority-medium"}>{agentDashboard?.connection==="online"?"Online":agentDashboard?.connection==="stale"?"Stale":"Waiting for heartbeat"}</span></div>
+   {agentDashboard?.heartbeat ? <div className="repair-summary-grid" style={{marginTop:16}}><div><small>PLUGIN VERSION</small><b>{agentDashboard.heartbeat.version || "Unknown"}</b><p>{agentDashboard.heartbeat.plugin}</p></div><div><small>WORDPRESS</small><b>{agentDashboard.heartbeat.wordpress || "Unknown"}</b><p>PHP {agentDashboard.heartbeat.php || "Unknown"}</p></div><div><small>SEO PLUGIN</small><b>{agentDashboard.heartbeat.seo_plugin || "Unknown"}</b><p>Reported by plugin</p></div><div><small>LAST RECEIVED</small><b>{agentDashboard.heartbeat.received_at ? new Date(agentDashboard.heartbeat.received_at).toLocaleString() : "Unknown"}</b><p>15-minute online window</p></div></div> : <p style={{marginTop:12}}>No heartbeat received yet. Configure the plugin outbound endpoint and matching signing secret, then use WordPress Settings → Zaintok Connection → Sync now.</p>}
+  </section>
+  <section className="panel" style={{marginBottom:18,padding:18}}><h3>Repair queue</h3><p className="subhead">Queue counts from the authenticated WordPress agent.</p><div className="repair-summary-grid" style={{marginTop:14}}><div><small>PENDING</small><b>{agentDashboard?.counts?.queued ?? "—"}</b><p>Approved jobs waiting</p></div><div><small>PROCESSING</small><b>{agentDashboard?.counts?.claimed ?? "—"}</b><p>Claimed by plugin</p></div><div><small>COMPLETED</small><b>{agentDashboard?.counts?.completed ?? "—"}</b><p>Reported completed</p></div><div><small>FAILED</small><b>{agentDashboard?.counts?.failed ?? "—"}</b><p>Needs review</p></div></div></section>
+  <section className="repair-safety-note"><LockKeyhole size={17}/><div><b>Connection safety</b><p>A missing or stale heartbeat means the plugin has not recently reported in; it does not prove the website is offline. Repairs remain approval-gated. Never share signing secrets or private admin keys.</p></div></section>
+  {notice && <div className="notice">{notice}</div>}
+ </div> : active === 'AI Repair Center' ? <div className="content repair-view">
         <div className="welcome-row"><div><div className="eyebrow"><WandSparkles size={14}/> CONTROLLED WEBSITE REPAIRS</div><h1>AI Repair Center</h1><p className="subhead">Turn crawl findings into reviewed, traceable repair proposals.</p></div><span className="workflow-badge">REPAIR CENTER 1.0</span></div>
         <section className="repair-banner"><div className="repair-banner-icon"><ShieldCheck size={22}/></div><div><b>Safe-by-design repair workflow</b><p>Review each proposal, approve only what you want, then connect a supported website integration to apply and verify changes.</p></div></section>
         <section className="panel repair-execution-panel">
