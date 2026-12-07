@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Zaintok Safe SEO Repair Bridge
  * Description: Authenticated REST bridge for Zaintok SEO metadata preview, backup, apply and rollback.
- * Version: 1.2.1
+ * Version: 1.2.2
  * Author: Zaintok
  */
 
@@ -16,6 +16,7 @@ final class Zaintok_Safe_Repair_Bridge {
         add_action('admin_menu', [__CLASS__, 'admin_menu']);
         add_filter('cron_schedules', [__CLASS__, 'cron_schedules']);
         add_action('zaintok_process_repair_queue', [__CLASS__, 'process_repair_queue']);
+        add_action('admin_post_zaintok_sync_now', [__CLASS__, 'handle_sync_now']);
         if (!wp_next_scheduled('zaintok_process_repair_queue')) wp_schedule_event(time() + 60, 'zaintok_five_minutes', 'zaintok_process_repair_queue');
     }
 
@@ -60,6 +61,8 @@ final class Zaintok_Safe_Repair_Bridge {
                 $notice = 'Queue connected. Pending: ' . (int) ($counts['queued'] ?? 0) . ', processing: ' . (int) ($counts['claimed'] ?? 0) . ', completed: ' . (int) ($counts['completed'] ?? 0) . ', failed: ' . (int) ($counts['failed'] ?? 0) . '.';
             }
         }
+        $sync_notice = get_transient('zaintok_sync_notice_' . get_current_user_id());
+        if ($sync_notice) { $notice = $sync_notice; delete_transient('zaintok_sync_notice_' . get_current_user_id()); }
         if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['zaintok_agent_test'])) {
             check_admin_referer('zaintok_agent_test');
             $result = self::test_outbound_agent($endpoint, $secret);
@@ -78,7 +81,38 @@ final class Zaintok_Safe_Repair_Bridge {
         echo '<p><button class="button" name="zaintok_agent_test" value="1">Test outbound connection</button></p></form>';
         echo '<form method="post">';
         wp_nonce_field('zaintok_queue_test');
-        echo '<p><button class="button" name="zaintok_queue_test" value="1">Test repair queue</button></p></form></div>';
+        echo '<p><button class="button" name="zaintok_queue_test" value="1">Test repair queue</button></p></form>';
+        echo '<hr><h2>Manual synchronization</h2><p>Send signed site status to Zaintok and immediately check for approved repair or rollback jobs.</p>';
+        echo '<form method="post" action="' . esc_url(admin_url('admin-post.php')) . '">';
+        echo '<input type="hidden" name="action" value="zaintok_sync_now">';
+        wp_nonce_field('zaintok_sync_now');
+        echo '<p><button class="button button-primary" type="submit">Sync now</button></p></form></div>';
+    }
+
+    public static function handle_sync_now() {
+        if (!current_user_can('manage_options')) wp_die('You are not allowed to run Zaintok synchronization.');
+        check_admin_referer('zaintok_sync_now');
+        $result = self::sync_now();
+        $message = is_wp_error($result) ? $result->get_error_message() : $result;
+        set_transient('zaintok_sync_notice_' . get_current_user_id(), $message, 60);
+        wp_safe_redirect(add_query_arg(['page' => 'zaintok-connection'], admin_url('options-general.php')));
+        exit;
+    }
+
+    private static function sync_now() {
+        $status = self::send_signed_status();
+        if (is_wp_error($status)) return $status;
+        self::process_repair_queue();
+        $counts = self::queue_request('status');
+        if (is_wp_error($counts)) return new WP_Error('zaintok_sync_partial', 'Signed status was sent, but queue status could not be read: ' . $counts->get_error_message());
+        $c = isset($counts['counts']) && is_array($counts['counts']) ? $counts['counts'] : [];
+        return 'Sync complete. Signed status sent. Queue — pending: ' . (int) ($c['queued'] ?? 0) . ', processing: ' . (int) ($c['claimed'] ?? 0) . ', completed: ' . (int) ($c['completed'] ?? 0) . ', failed: ' . (int) ($c['failed'] ?? 0) . '.';
+    }
+
+    private static function send_signed_status() {
+        $seo = defined('RANK_MATH_VERSION') ? 'Rank Math' : (defined('WPSEO_VERSION') ? 'Yoast SEO' : 'none');
+        $payload = ['plugin' => 'Zaintok Safe SEO Repair Bridge', 'version' => '1.2.2', 'wordpress' => get_bloginfo('version'), 'php' => PHP_VERSION, 'seo_plugin' => $seo, 'queue_worker' => 'available', 'sent_at' => gmdate('c')];
+        return self::queue_request('heartbeat', '', $payload);
     }
 
     private static function test_outbound_agent($endpoint, $secret) {
@@ -129,8 +163,17 @@ final class Zaintok_Safe_Repair_Bridge {
     }
 
     public static function process_repair_queue() {
-        $poll = self::queue_request('poll');
-        if (is_wp_error($poll) || empty($poll['job']) || !is_array($poll['job'])) return;
+        $lock_key = 'zaintok_agent_worker_lock';
+        if (get_option($lock_key, false)) {
+            $lock = (int) get_option($lock_key, 0);
+            if ($lock > 0 && time() - $lock < 240) return;
+            delete_option($lock_key);
+        }
+        if (!add_option($lock_key, time(), '', false)) return;
+        try {
+            self::send_signed_status();
+            $poll = self::queue_request('poll');
+            if (is_wp_error($poll) || empty($poll['job']) || !is_array($poll['job'])) return;
         $job = $poll['job'];
         $job_id = isset($job['id']) ? sanitize_text_field($job['id']) : '';
         $result = self::execute_agent_job($job);
@@ -139,7 +182,10 @@ final class Zaintok_Safe_Repair_Bridge {
             'message' => is_wp_error($result) ? $result->get_error_message() : 'Approved repair applied and read-back verified.',
             'backup_id' => !is_wp_error($result) && !empty($result['backup_id']) ? $result['backup_id'] : '',
         ];
-        self::queue_request('ack', $job_id, $ack);
+            self::queue_request('ack', $job_id, $ack);
+        } finally {
+            delete_option($lock_key);
+        }
     }
 
     private static function execute_agent_job($job) {
@@ -156,7 +202,7 @@ final class Zaintok_Safe_Repair_Bridge {
             if (strlen($title) < 10 || strlen($title) > 70 || strlen($description) < 50 || strlen($description) > 180) return new WP_Error('zaintok_queue_invalid', 'Queued SEO title or description is outside the permitted length.');
             $current = ['title' => (string) get_post_meta($post_id, $keys['title'], true), 'description' => (string) get_post_meta($post_id, $keys['description'], true)];
             $backup_id = wp_generate_uuid4();
-            $backup = ['post_id' => $post_id, 'keys' => ['title' => $keys['title'], 'description' => $keys['description']], 'values' => $current, 'created_at' => gmdate('c'), 'created_by' => 0, 'agent_job_id' => sanitize_text_field($job['id'])];
+            $backup = ['post_id' => $post_id, 'keys' => ['title' => $keys['title'], 'description' => $keys['description']], 'values' => $current, 'applied_values' => ['title' => $title, 'description' => $description], 'created_at' => gmdate('c'), 'created_by' => 0, 'agent_job_id' => sanitize_text_field($job['id'])];
             if (!add_option('zaintok_repair_backup_' . $backup_id, $backup, '', false)) return new WP_Error('zaintok_backup_failed', 'Could not create backup; no SEO metadata was changed.');
             update_post_meta($post_id, $keys['title'], $title);
             update_post_meta($post_id, $keys['description'], $description);
@@ -175,6 +221,10 @@ final class Zaintok_Safe_Repair_Bridge {
             $option_key = 'zaintok_repair_backup_' . $backup_id;
             $backup = get_option($option_key);
             if (!is_array($backup) || (int) $backup['post_id'] !== $post_id || !empty($backup['rolled_back_at'])) return new WP_Error('zaintok_backup_missing', 'Rollback backup is missing, mismatched or already used.');
+            if (empty($backup['applied_values']) || !is_array($backup['applied_values'])) return new WP_Error('zaintok_rollback_legacy_backup', 'This older backup has no recorded applied values. Automatic rollback is blocked to protect newer manual edits.');
+            $live_title = (string) get_post_meta($post_id, $backup['keys']['title'], true);
+            $live_description = (string) get_post_meta($post_id, $backup['keys']['description'], true);
+            if ($live_title !== (string) $backup['applied_values']['title'] || $live_description !== (string) $backup['applied_values']['description']) return new WP_Error('zaintok_rollback_conflict', 'Current SEO metadata differs from the Zaintok repair. Rollback was blocked to protect newer edits.');
             update_post_meta($post_id, $backup['keys']['title'], $backup['values']['title']);
             update_post_meta($post_id, $backup['keys']['description'], $backup['values']['description']);
             $verified = (string) get_post_meta($post_id, $backup['keys']['title'], true) === (string) $backup['values']['title'] && (string) get_post_meta($post_id, $backup['keys']['description'], true) === (string) $backup['values']['description'];
@@ -288,102 +338,3 @@ final class Zaintok_Safe_Repair_Bridge {
     private static function seo_keys() {
         if (defined('RANK_MATH_VERSION')) return ['title' => 'rank_math_title', 'description' => 'rank_math_description', 'plugin' => 'Rank Math'];
         if (defined('WPSEO_VERSION')) return ['title' => '_yoast_wpseo_title', 'description' => '_yoast_wpseo_metadesc', 'plugin' => 'Yoast SEO'];
-        return new WP_Error('zaintok_seo_plugin_missing', 'Install and activate Rank Math or Yoast SEO before repairing SEO metadata.', ['status' => 400]);
-    }
-
-    public static function repair($request) {
-        $action = sanitize_key((string) $request->get_param('action'));
-        if ($action === 'rollback-preview') return self::preview_rollback($request);
-        if ($action === 'rollback') return self::rollback($request);
-        $post_id = self::target_id($request);
-        if (!$post_id) return new WP_Error('zaintok_target_not_found', 'The target URL did not match a page or post on this WordPress site.', ['status' => 404]);
-        $keys = self::seo_keys();
-        if (is_wp_error($keys)) return $keys;
-
-        $title = sanitize_text_field((string) $request->get_param('title'));
-        $description = sanitize_textarea_field((string) $request->get_param('description'));
-        if (strlen($title) < 10 || strlen($title) > 70 || strlen($description) < 50 || strlen($description) > 180) {
-            return new WP_Error('zaintok_invalid_snippet', 'SEO title must be 10-70 characters and description 50-180 characters.', ['status' => 400]);
-        }
-        $current = [
-            'title' => (string) get_post_meta($post_id, $keys['title'], true),
-            'description' => (string) get_post_meta($post_id, $keys['description'], true),
-        ];
-        $proposed = ['title' => $title, 'description' => $description];
-        if ($action === 'preview') {
-            return rest_ensure_response(['preview' => true, 'platform' => 'wordpress', 'post_id' => $post_id, 'url' => get_permalink($post_id), 'seo_plugin' => $keys['plugin'], 'current' => $current, 'proposed' => $proposed, 'backup' => 'A backup is created automatically before apply.']);
-        }
-        if ($action !== 'apply') return new WP_Error('zaintok_invalid_action', 'Action must be preview, apply or rollback.', ['status' => 400]);
-
-        $backup_id = wp_generate_uuid4();
-        $backup = [
-            'post_id' => $post_id,
-            'keys' => ['title' => $keys['title'], 'description' => $keys['description']],
-            'values' => $current,
-            'created_at' => gmdate('c'),
-            'created_by' => get_current_user_id(),
-        ];
-        if (!add_option('zaintok_repair_backup_' . $backup_id, $backup, '', false)) {
-            return new WP_Error('zaintok_backup_failed', 'Could not create the SEO metadata backup. No changes were made.', ['status' => 500]);
-        }
-
-        update_post_meta($post_id, $keys['title'], $title);
-        update_post_meta($post_id, $keys['description'], $description);
-        $saved_title = (string) get_post_meta($post_id, $keys['title'], true);
-        $saved_description = (string) get_post_meta($post_id, $keys['description'], true);
-        if ($saved_title !== $title || $saved_description !== $description) {
-            update_post_meta($post_id, $keys['title'], $current['title']);
-            update_post_meta($post_id, $keys['description'], $current['description']);
-            return new WP_Error('zaintok_verify_failed', 'Saved values did not match. Previous metadata was restored from the backup.', ['status' => 500, 'backup_id' => $backup_id]);
-        }
-        return rest_ensure_response(['applied' => true, 'verified' => true, 'platform' => 'wordpress', 'post_id' => $post_id, 'url' => get_permalink($post_id), 'seo_plugin' => $keys['plugin'], 'backup_id' => $backup_id, 'current' => $current, 'saved' => ['title' => $saved_title, 'description' => $saved_description]]);
-    }
-
-    private static function preview_rollback($request) {
-        $backup_id = sanitize_text_field((string) $request->get_param('backup_id'));
-        if (!wp_is_uuid($backup_id)) return new WP_Error('zaintok_backup_invalid', 'Backup ID is invalid.', ['status' => 400]);
-        $backup = get_option('zaintok_repair_backup_' . $backup_id);
-        if (!is_array($backup) || empty($backup['post_id']) || empty($backup['keys']) || !is_array($backup['values']) || !array_key_exists('title', $backup['values']) || !array_key_exists('description', $backup['values'])) {
-            return new WP_Error('zaintok_backup_missing', 'Backup was not found or is incomplete.', ['status' => 404]);
-        }
-        if (!empty($backup['rolled_back_at'])) return new WP_Error('zaintok_backup_used', 'This backup has already been rolled back.', ['status' => 409]);
-        $post_id = (int) $backup['post_id'];
-        return rest_ensure_response([
-            'rollback_preview' => true,
-            'platform' => 'wordpress',
-            'backup_id' => $backup_id,
-            'post_id' => $post_id,
-            'url' => get_permalink($post_id),
-            'current' => [
-                'title' => (string) get_post_meta($post_id, $backup['keys']['title'], true),
-                'description' => (string) get_post_meta($post_id, $backup['keys']['description'], true),
-            ],
-            'proposed' => [
-                'title' => (string) $backup['values']['title'],
-                'description' => (string) $backup['values']['description'],
-            ],
-            'backup_created_at' => isset($backup['created_at']) ? $backup['created_at'] : null,
-            'note' => 'Read-only rollback preview. No metadata has been changed.',
-        ]);
-    }
-
-    private static function rollback($request) {
-        $backup_id = sanitize_text_field((string) $request->get_param('backup_id'));
-        $option_key = 'zaintok_repair_backup_' . $backup_id;
-        $backup = get_option($option_key);
-        if (!wp_is_uuid($backup_id) || !is_array($backup) || empty($backup['post_id']) || empty($backup['keys']) || !is_array($backup['values']) || !array_key_exists('title', $backup['values']) || !array_key_exists('description', $backup['values'])) {
-            return new WP_Error('zaintok_backup_missing', 'Backup was not found.', ['status' => 404]);
-        }
-        if (!empty($backup['rolled_back_at'])) return new WP_Error('zaintok_backup_used', 'This backup has already been rolled back.', ['status' => 409]);
-        $post_id = (int) $backup['post_id'];
-        update_post_meta($post_id, $backup['keys']['title'], $backup['values']['title']);
-        update_post_meta($post_id, $backup['keys']['description'], $backup['values']['description']);
-        $verified = (string) get_post_meta($post_id, $backup['keys']['title'], true) === (string) $backup['values']['title']
-            && (string) get_post_meta($post_id, $backup['keys']['description'], true) === (string) $backup['values']['description'];
-        if (!$verified) return new WP_Error('zaintok_rollback_verify_failed', 'Rollback was attempted but read-back verification failed. Manual review is required.', ['status' => 500]);
-        $backup['rolled_back_at'] = gmdate('c');
-        update_option($option_key, $backup, false);
-        return rest_ensure_response(['rolled_back' => true, 'verified' => true, 'backup_id' => $backup_id, 'post_id' => $post_id, 'url' => get_permalink($post_id)]);
-    }
-}
-Zaintok_Safe_Repair_Bridge::init();
