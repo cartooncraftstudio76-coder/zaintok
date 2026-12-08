@@ -114,6 +114,7 @@ export const onRequestPost = async ({ request, env }: Context) => {
   const result = body?.result && typeof body.result === "object" ? body.result : {};
   job.status = result.ok === true ? "completed" : "failed";
   job.result = {
+    result_schema: "wordpress-agent-v2",
     ok: result.ok === true,
     message: typeof result.message === "string" ? result.message.slice(0, 500) : "",
     backup_id: typeof result.backup_id === "string" ? result.backup_id.slice(0, 80) : "",
