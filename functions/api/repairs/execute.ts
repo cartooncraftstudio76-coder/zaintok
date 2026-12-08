@@ -50,7 +50,7 @@ async function verifyApproval(env: Env, token: string, expected: Record<string, 
     return await crypto.subtle.verify("HMAC", key, decode(parts[1]), new TextEncoder().encode(parts[0]));
   } catch { return false; }
 }
-async function enqueueWordPressRepair(env: Env, targetUrl: string, action: "apply" | "rollback", title: string, description: string, backupId: string) {
+async function enqueueWordPressRepair(env: Env, targetUrl: string, action: "preview" | "apply" | "rollback-preview" | "rollback", title: string, description: string, backupId: string) {
   if (!env.WP_REPAIR_QUEUE || !env.WP_AGENT_SECRET || env.WP_AGENT_SECRET.length < 32) {
     throw new Error("WordPress outbound repair queue is not configured. Check WP_REPAIR_QUEUE binding and WP_AGENT_SECRET.");
   }
@@ -62,9 +62,9 @@ async function enqueueWordPressRepair(env: Env, targetUrl: string, action: "appl
   const key = "site:" + encodeURIComponent(site.origin.toLowerCase()) + ":job:" + id;
   const job = {
     id, site: site.origin, action, target: target.toString(),
-    title: action === "apply" ? title : "",
-    description: action === "apply" ? description : "",
-    backup_id: action === "rollback" ? backupId : "",
+    title: action === "preview" || action === "apply" ? title : "",
+    description: action === "preview" || action === "apply" ? description : "",
+    backup_id: action === "rollback" || action === "rollback-preview" ? backupId : "",
     status: "queued", created_at: Date.now(), expires_at: Date.now() + 15 * 60 * 1000
   };
   await env.WP_REPAIR_QUEUE.put(key, JSON.stringify(job), { expirationTtl: 86400 });
@@ -232,18 +232,7 @@ export const onRequestPost = async ({ request, env }: Context) => {
       return json({ error: "This approval is missing, expired, or does not match the exact preview. Prepare a fresh preview before applying." }, 403);
     }
     if (platform === "wordpress") {
-      if (body?.action === "rollback-preview") {
-        const preview = await wordpressRepair(env, target, "", "", "rollback-preview", backupId);
-        const approval_token = await signApproval(env, { ...approvalScope, exp: Date.now() + 5 * 60 * 1000 });
-        return json({ ...preview, approval_token, approval_expires_in_seconds: 300 });
-      }
-      if (body?.action === "rollback") return json(await enqueueWordPressRepair(env, target, "rollback", "", "", backupId));
-      if (body?.action === "preview") {
-        const preview = await wordpressRepair(env, target, title, description, "preview");
-        const approval_token = await signApproval(env, { ...approvalScope, exp: Date.now() + 5 * 60 * 1000 });
-        return json({ ...preview, approval_token, approval_expires_in_seconds: 300 });
-      }
-      return json(await enqueueWordPressRepair(env, target, "apply", title, description, ""));
+      return json(await enqueueWordPressRepair(env, target, body.action, title, description, backupId));
     }
     if (platform === "cloudflare-pages") {
       if (body?.action === "preview") {
