@@ -237,7 +237,7 @@ export default function App() {
       setNotice('Enter the private integration test key before preparing a repair.')
       return
     }
-    if (action !== 'rollback' && (!repairTitle.trim() || !repairDescription.trim())) {
+    if (action !== 'rollback' && action !== 'rollback-preview' && (!repairTitle.trim() || !repairDescription.trim())) {
       setNotice('Enter both the proposed SEO title and meta description.')
       return
     }
