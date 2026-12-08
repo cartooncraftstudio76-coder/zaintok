@@ -199,6 +199,35 @@ export default function App() {
   const [repairPreview, setRepairPreview] = useState<any>(null)
   const [repairBackupId, setRepairBackupId] = useState('')
   const [repairBusy, setRepairBusy] = useState(false)
+  const [repairJobId, setRepairJobId] = useState('')
+  async function refreshRepairJob() {
+    if (!repairJobId || !integrationKey.trim()) return
+    setRepairBusy(true)
+    try {
+      const response = await fetch('/api/wordpress/agent/dashboard?job_id=' + encodeURIComponent(repairJobId), { headers: { 'X-Zaintok-Admin-Key': integrationKey }, cache: 'no-store' })
+      const data = await response.json()
+      if (!response.ok || data.ok !== true) throw new Error(data.error || 'Could not read repair job.')
+      if (data.status === 'queued' || data.status === 'claimed') {
+        setNotice(data.status === 'queued' ? 'Job queued. In WordPress Settings → Zaintok Connection, press Sync now, then check this job again.' : 'WordPress agent is processing this job. Check again shortly.')
+        return
+      }
+      if (data.status === 'failed' || !data.result?.ok) {
+        setNotice(data.result?.message || 'WordPress repair job failed. No success was reported.')
+        setRepairPreview({ job_id: data.job_id, status: data.status, error: data.result?.message || 'Job failed.' })
+        return
+      }
+      const result = data.result
+      const completed = { ...result, platform: 'wordpress', url: selectedRepairUrl, job_id: data.job_id, status: data.status, approval_token: data.approval_token || undefined }
+      setRepairPreview(completed)
+      if (result.backup_id) setRepairBackupId(result.backup_id)
+      if (result.rolled_back) setRepairBackupId('')
+      setNotice(data.action === 'preview' ? 'Read-only preview received from WordPress. No content was changed.' : data.action === 'rollback-preview' ? 'Rollback preview received and checked for conflicting edits.' : data.action === 'rollback' ? 'Rollback completed and read-back verified.' : 'Repair completed and read-back verified.')
+      setRepairJobId('')
+      loadAgentDashboard()
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : 'Could not read repair job.')
+    } finally { setRepairBusy(false) }
+  }
   async function runRepair(action: 'preview' | 'apply' | 'rollback-preview' | 'rollback') {
     if ((action === 'apply' || action === 'rollback') && !repairPreview?.approval_token) {
       setNotice('Prepare a fresh preview before applying this repair.');
@@ -232,6 +261,12 @@ export default function App() {
       })
       const data = await response.json()
       if (!response.ok) throw new Error(data.error || `Repair request failed (HTTP ${response.status}).`)
+      if (repairPlatform === 'wordpress' && data.queued && data.job_id) {
+        setRepairJobId(data.job_id)
+        setRepairPreview({ queued: true, job_id: data.job_id, status: data.status, platform: 'wordpress' })
+        setNotice('Job queued securely. Use WordPress Settings → Zaintok Connection → Sync now, then check the result here.')
+        return
+      }
       setRepairPreview(data)
       if (data.backup_id) setRepairBackupId(data.backup_id)
       if (action === 'rollback' && data.rolled_back) setRepairBackupId('')
@@ -544,7 +579,7 @@ export default function App() {
             <label>Proposed SEO title<input value={repairTitle} onChange={e=>setRepairTitle(e.target.value)} maxLength={70} placeholder="Clear, descriptive page title" /></label>
             <label>Proposed meta description<textarea value={repairDescription} onChange={e=>setRepairDescription(e.target.value)} maxLength={180} rows={3} placeholder="Accurately summarize this page for search visitors." /></label>
           </div>
-          <div className="repair-card-footer"><span>Cloudflare Pages edits go to a dedicated GitHub branch. WordPress creates a metadata backup before applying. WordPress rollback requires a fresh preview and a separate 5-minute approval.</span><div style={{display:'flex',gap:8,flexWrap:'wrap'}}><button disabled={repairBusy} onClick={()=>runRepair('preview')}>{repairBusy?'Working…':'Prepare preview'}</button><button className="repair-approved" disabled={repairBusy || !repairPreview?.preview || repairPlatform==='wordpress' && !repairPreview?.approval_token} onClick={()=>runRepair('apply')}>Approve & apply</button>{repairPlatform==='wordpress' && <><button disabled={repairBusy || !repairBackupId} onClick={()=>runRepair('rollback-preview')}>Prepare rollback</button><button className="repair-approved" disabled={repairBusy || !repairPreview?.rollback_preview || !repairPreview?.approval_token} onClick={()=>runRepair('rollback')}>Approve rollback</button></>}</div></div>
+          <div className="repair-card-footer"><span>Cloudflare Pages edits go to a dedicated GitHub branch. WordPress creates a metadata backup before applying. WordPress rollback requires a fresh preview and a separate 5-minute approval.</span><div style={{display:'flex',gap:8,flexWrap:'wrap'}}><button disabled={repairBusy} onClick={()=>runRepair('preview')}>{repairBusy?'Working…':'Prepare preview'}</button>{repairPlatform==='wordpress' && repairJobId && <button disabled={repairBusy} onClick={refreshRepairJob}>Check queue result</button>}<button className="repair-approved" disabled={repairBusy || !repairPreview?.preview || repairPlatform==='wordpress' && !repairPreview?.approval_token} onClick={()=>runRepair('apply')}>Approve & apply</button>{repairPlatform==='wordpress' && <><button disabled={repairBusy || !repairBackupId} onClick={()=>runRepair('rollback-preview')}>Prepare rollback</button><button className="repair-approved" disabled={repairBusy || !repairPreview?.rollback_preview || !repairPreview?.approval_token} onClick={()=>runRepair('rollback')}>Approve rollback</button></>}</div></div>
           {repairPreview && <div className="repair-action"><small>{repairPreview.applied?'APPLIED & VERIFIED':'READ-ONLY PREVIEW'}</small><p>{repairPreview.url || repairPreview.filePath || 'Repair target'}</p><pre>{JSON.stringify(repairPreview,null,2)}</pre></div>}
         </section>
         {!crawlResult ? <section className="panel repair-empty"><div className="coming-icon"><FileSearch size={24}/></div><h2>Run a full website crawl first</h2><p>Repair proposals are generated from actual page-level crawl findings. No sample issues or guessed fixes are shown.</p><button onClick={() => setActive('Site Audit')}>Open Site Audit</button></section> : (() => {
