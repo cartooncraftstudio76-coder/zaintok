@@ -59,11 +59,11 @@ export const onRequestGet = async ({ request, env }: Context) => {
       const payload = { ...scope, exp: Date.now() + 5 * 60 * 1000 };
       const bytes = new TextEncoder().encode(JSON.stringify(payload));
       let binary = ""; for (const byte of bytes) binary += String.fromCharCode(byte);
-      const body = btoa(binary).replace(/\\+/g, "-").replace(/\\//g, "_").replace(/=+$/g, "");
+      const body = btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
       const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(env.REPAIR_SIGNING_SECRET), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
       const sig = new Uint8Array(await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(body)));
       let sigBinary = ""; for (const byte of sig) sigBinary += String.fromCharCode(byte);
-      approval_token = body + "." + btoa(sigBinary).replace(/\\+/g, "-").replace(/\\//g, "_").replace(/=+$/g, "");
+      approval_token = body + "." + btoa(sigBinary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
     }
     return json({ ok: true, job_id: job.id, status: job.status, action: job.action, result, approval_token, approval_expires_in_seconds: approval_token ? 300 : 0 });
   }
