@@ -183,6 +183,9 @@ final class Zaintok_Safe_Repair_Bridge {
             'backup_id' => !is_wp_error($result) && !empty($result['backup_id']) ? $result['backup_id'] : '',
             'preview' => !is_wp_error($result) && !empty($result['preview']),
             'rollback_preview' => !is_wp_error($result) && !empty($result['rollback_preview']),
+            'applied' => !is_wp_error($result) && !empty($result['applied']),
+            'rolled_back' => !is_wp_error($result) && !empty($result['rolled_back']),
+            'verified' => !is_wp_error($result) && !empty($result['verified']),
             'post_id' => !is_wp_error($result) && !empty($result['post_id']) ? (int) $result['post_id'] : null,
             'seo_plugin' => !is_wp_error($result) && !empty($result['seo_plugin']) ? $result['seo_plugin'] : '',
             'current' => !is_wp_error($result) && !empty($result['current']) ? $result['current'] : null,
@@ -241,7 +244,7 @@ final class Zaintok_Safe_Repair_Bridge {
                 update_post_meta($post_id, $keys['description'], $current['description']);
                 return new WP_Error('zaintok_verify_failed', 'Read-back verification failed; original SEO metadata was restored.');
             }
-            return ['backup_id' => $backup_id];
+            return ['backup_id' => $backup_id, 'applied' => true, 'verified' => true, 'message' => 'Approved repair applied and read-back verified.'];
         }
 
         if ($action === 'rollback') {
@@ -260,7 +263,7 @@ final class Zaintok_Safe_Repair_Bridge {
             if (!$verified) return new WP_Error('zaintok_rollback_verify_failed', 'Rollback read-back verification failed.');
             $backup['rolled_back_at'] = gmdate('c');
             update_option($option_key, $backup, false);
-            return ['backup_id' => $backup_id];
+            return ['backup_id' => $backup_id, 'rolled_back' => true, 'verified' => true, 'message' => 'Rollback completed and read-back verified.'];
         }
         return new WP_Error('zaintok_queue_action', 'Unsupported queued repair action.');
     }
