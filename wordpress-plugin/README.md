@@ -30,3 +30,6 @@ The plugin also registers authenticated REST endpoints under `/wp-json/zaintok/v
 ## Limitations
 
 The outbound handshake is the first step toward a polling-based agent for shared hosts. It is not a workaround for REST restrictions by itself and does not enable repair execution. A later job queue must enforce explicit approval, site binding, replay protection, backups, verification, and rollback before it can apply changes.
+
+
+Version 1.2.3 adds outbound queue-based read-only preview and rollback-preview jobs. Results are acknowledged back to Zaintok; successful previews receive a short-lived, action-scoped approval token. Apply and rollback continue to require explicit approval and read-back verification.
