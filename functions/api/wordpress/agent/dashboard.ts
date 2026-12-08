@@ -6,6 +6,7 @@ type Env = {
   INTEGRATION_ADMIN_KEY?: string;
   WP_SITE_URL?: string;
   WP_REPAIR_QUEUE?: QueueValue;
+  REPAIR_SIGNING_SECRET?: string;
 };
 type Context = { request: Request; env: Env };
 
@@ -41,6 +42,32 @@ export const onRequestGet = async ({ request, env }: Context) => {
   if (raw) {
     try { heartbeat = JSON.parse(raw); } catch { heartbeat = null; }
   }
+  const jobId = new URL(request.url).searchParams.get("job_id") || "";
+  if (jobId) {
+    if (!/^[a-f0-9-]{20,80}$/i.test(jobId)) return json({ error: "Invalid job ID." }, 400);
+    const rawJob = await env.WP_REPAIR_QUEUE.get("site:" + encodeURIComponent(site) + ":job:" + jobId);
+    if (!rawJob) return json({ error: "Repair job not found or expired." }, 404);
+    let job: any;
+    try { job = JSON.parse(rawJob); } catch { return json({ error: "Stored repair job is invalid." }, 500); }
+    const result = job.result || null;
+    let approval_token: string | null = null;
+    if (job.status === "completed" && result?.ok && (job.action === "preview" || job.action === "rollback-preview")) {
+      if (!env.REPAIR_SIGNING_SECRET || env.REPAIR_SIGNING_SECRET.length < 32) return json({ error: "Repair signing secret is not configured." }, 503);
+      const scope = job.action === "rollback-preview"
+        ? { platform: "wordpress", target: job.target, action: "rollback", backupId: job.backup_id }
+        : { platform: "wordpress", target: job.target, title: job.title, description: job.description, action: "apply" };
+      const payload = { ...scope, exp: Date.now() + 5 * 60 * 1000 };
+      const bytes = new TextEncoder().encode(JSON.stringify(payload));
+      let binary = ""; for (const byte of bytes) binary += String.fromCharCode(byte);
+      const body = btoa(binary).replace(/\\+/g, "-").replace(/\\//g, "_").replace(/=+$/g, "");
+      const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(env.REPAIR_SIGNING_SECRET), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+      const sig = new Uint8Array(await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(body)));
+      let sigBinary = ""; for (const byte of sig) sigBinary += String.fromCharCode(byte);
+      approval_token = body + "." + btoa(sigBinary).replace(/\\+/g, "-").replace(/\\//g, "_").replace(/=+$/g, "");
+    }
+    return json({ ok: true, job_id: job.id, status: job.status, action: job.action, result, approval_token, approval_expires_in_seconds: approval_token ? 300 : 0 });
+  }
+
   const prefix = "site:" + encodeURIComponent(site) + ":job:";
   const listed = await env.WP_REPAIR_QUEUE.list({ prefix, limit: 100 });
   const counts = { queued: 0, claimed: 0, completed: 0, failed: 0 };
