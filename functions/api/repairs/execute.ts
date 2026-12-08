@@ -65,7 +65,7 @@ async function enqueueWordPressRepair(env: Env, targetUrl: string, action: "prev
     title: action === "preview" || action === "apply" ? title : "",
     description: action === "preview" || action === "apply" ? description : "",
     backup_id: action === "rollback" || action === "rollback-preview" ? backupId : "",
-    status: "queued", created_at: Date.now(), expires_at: Date.now() + 15 * 60 * 1000
+    status: "queued", created_at: Date.now(), expires_at: Date.now() + 24 * 60 * 60 * 1000
   };
   await env.WP_REPAIR_QUEUE.put(key, JSON.stringify(job), { expirationTtl: 86400 });
   return { queued: true, verified: false, platform: "wordpress", job_id: id, status: "queued", message: "Approved repair is queued for the WordPress site. It will be applied only when the authenticated WordPress agent polls the queue; verification result will follow." };
