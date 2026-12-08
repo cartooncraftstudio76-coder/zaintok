@@ -206,7 +206,18 @@ export default function App() {
     try {
       const response = await fetch('/api/wordpress/agent/dashboard?job_id=' + encodeURIComponent(repairJobId), { headers: { 'X-Zaintok-Admin-Key': integrationKey }, cache: 'no-store' })
       const data = await response.json()
-      if (!response.ok || data.ok !== true) throw new Error(data.error || 'Could not read repair job.')
+      if (!response.ok || data.ok !== true) {
+        // Preserve diagnostic payloads (including completed-but-invalid previews)
+        // so the operator can see exactly what the WordPress agent returned.
+        setRepairPreview({
+          ...data,
+          job_id: data.job_id || repairJobId,
+          status: data.status || 'error',
+          diagnostic: true
+        })
+        setNotice(data.error || data.result?.message || `Could not read repair job (HTTP ${response.status}).`)
+        return
+      }
       if (data.status === 'queued' || data.status === 'claimed') {
         setNotice(data.status === 'queued' ? 'Job queued. In WordPress Settings → Zaintok Connection, press Sync now, then check this job again.' : 'WordPress agent is processing this job. Check again shortly.')
         return
