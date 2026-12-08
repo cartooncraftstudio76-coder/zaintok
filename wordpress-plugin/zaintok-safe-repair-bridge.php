@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Zaintok Safe SEO Repair Bridge
  * Description: Authenticated REST bridge for Zaintok SEO metadata preview, backup, apply and rollback.
- * Version: 1.2.2
+ * Version: 1.2.3
  * Author: Zaintok
  */
 
@@ -111,7 +111,7 @@ final class Zaintok_Safe_Repair_Bridge {
 
     private static function send_signed_status() {
         $seo = defined('RANK_MATH_VERSION') ? 'Rank Math' : (defined('WPSEO_VERSION') ? 'Yoast SEO' : 'none');
-        $payload = ['plugin' => 'Zaintok Safe SEO Repair Bridge', 'version' => '1.2.2', 'wordpress' => get_bloginfo('version'), 'php' => PHP_VERSION, 'seo_plugin' => $seo, 'queue_worker' => 'available', 'sent_at' => gmdate('c')];
+        $payload = ['plugin' => 'Zaintok Safe SEO Repair Bridge', 'version' => '1.2.3', 'wordpress' => get_bloginfo('version'), 'php' => PHP_VERSION, 'seo_plugin' => $seo, 'queue_worker' => 'available', 'sent_at' => gmdate('c')];
         return self::queue_request('heartbeat', '', $payload);
     }
 
@@ -179,8 +179,14 @@ final class Zaintok_Safe_Repair_Bridge {
         $result = self::execute_agent_job($job);
         $ack = [
             'ok' => !is_wp_error($result),
-            'message' => is_wp_error($result) ? $result->get_error_message() : 'Approved repair applied and read-back verified.',
+            'message' => is_wp_error($result) ? $result->get_error_message() : (isset($result['message']) ? $result['message'] : 'WordPress agent job completed.'),
             'backup_id' => !is_wp_error($result) && !empty($result['backup_id']) ? $result['backup_id'] : '',
+            'preview' => !is_wp_error($result) && !empty($result['preview']),
+            'rollback_preview' => !is_wp_error($result) && !empty($result['rollback_preview']),
+            'post_id' => !is_wp_error($result) && !empty($result['post_id']) ? (int) $result['post_id'] : null,
+            'seo_plugin' => !is_wp_error($result) && !empty($result['seo_plugin']) ? $result['seo_plugin'] : '',
+            'current' => !is_wp_error($result) && !empty($result['current']) ? $result['current'] : null,
+            'proposed' => !is_wp_error($result) && !empty($result['proposed']) ? $result['proposed'] : null,
         ];
             self::queue_request('ack', $job_id, $ack);
         } finally {
@@ -195,6 +201,29 @@ final class Zaintok_Safe_Repair_Bridge {
         if (!$post_id) return new WP_Error('zaintok_queue_target', 'Queued target did not match a page or post on this WordPress site.');
         $keys = self::seo_keys();
         if (is_wp_error($keys)) return $keys;
+
+        if ($action === 'preview') {
+            $title = sanitize_text_field(isset($job['title']) ? $job['title'] : '');
+            $description = sanitize_textarea_field(isset($job['description']) ? $job['description'] : '');
+            if (strlen($title) < 10 || strlen($title) > 70 || strlen($description) < 50 || strlen($description) > 180) return new WP_Error('zaintok_queue_invalid', 'Preview title or description is outside the permitted length.');
+            return ['preview' => true, 'post_id' => $post_id, 'seo_plugin' => $keys['plugin'],
+                'current' => ['title' => (string) get_post_meta($post_id, $keys['title'], true), 'description' => (string) get_post_meta($post_id, $keys['description'], true)],
+                'proposed' => ['title' => $title, 'description' => $description],
+                'message' => 'Read-only preview completed. No WordPress metadata was changed.'];
+        }
+
+        if ($action === 'rollback-preview') {
+            $backup_id = sanitize_text_field(isset($job['backup_id']) ? $job['backup_id'] : '');
+            if (!wp_is_uuid($backup_id)) return new WP_Error('zaintok_backup_invalid', 'Rollback preview backup ID is invalid.');
+            $backup = get_option('zaintok_repair_backup_' . $backup_id);
+            if (!is_array($backup) || (int) ($backup['post_id'] ?? 0) !== $post_id || !empty($backup['rolled_back_at']) || empty($backup['keys']) || empty($backup['values'])) return new WP_Error('zaintok_backup_missing', 'Rollback preview backup is missing, mismatched or already used.');
+            if (empty($backup['applied_values']) || !is_array($backup['applied_values'])) return new WP_Error('zaintok_rollback_legacy_backup', 'Rollback preview blocked: backup lacks applied values.');
+            $live = ['title' => (string) get_post_meta($post_id, $backup['keys']['title'], true), 'description' => (string) get_post_meta($post_id, $backup['keys']['description'], true)];
+            if ($live['title'] !== (string) $backup['applied_values']['title'] || $live['description'] !== (string) $backup['applied_values']['description']) return new WP_Error('zaintok_rollback_conflict', 'Rollback preview blocked to protect newer manual SEO edits.');
+            return ['rollback_preview' => true, 'backup_id' => $backup_id, 'post_id' => $post_id,
+                'current' => $live, 'proposed' => ['title' => (string) $backup['values']['title'], 'description' => (string) $backup['values']['description']],
+                'message' => 'Read-only rollback preview completed. No metadata was changed.'];
+        }
 
         if ($action === 'apply') {
             $title = sanitize_text_field(isset($job['title']) ? $job['title'] : '');
