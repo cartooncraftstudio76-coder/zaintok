@@ -113,7 +113,23 @@ export const onRequestPost = async ({ request, env }: Context) => {
   if (job.status !== "claimed") return json({ error: "Repair job is not awaiting acknowledgement." }, 409);
   const result = body?.result && typeof body.result === "object" ? body.result : {};
   job.status = result.ok === true ? "completed" : "failed";
-  job.result = { ok: result.ok === true, message: typeof result.message === "string" ? result.message.slice(0, 500) : "", backup_id: typeof result.backup_id === "string" ? result.backup_id.slice(0, 80) : "" };
+  job.result = {
+    ok: result.ok === true,
+    message: typeof result.message === "string" ? result.message.slice(0, 500) : "",
+    backup_id: typeof result.backup_id === "string" ? result.backup_id.slice(0, 80) : "",
+    preview: result.preview === true,
+    rollback_preview: result.rollback_preview === true,
+    post_id: Number.isInteger(result.post_id) ? result.post_id : null,
+    seo_plugin: typeof result.seo_plugin === "string" ? result.seo_plugin.slice(0, 40) : "",
+    current: result.current && typeof result.current === "object" ? {
+      title: typeof result.current.title === "string" ? result.current.title.slice(0, 300) : "",
+      description: typeof result.current.description === "string" ? result.current.description.slice(0, 500) : ""
+    } : null,
+    proposed: result.proposed && typeof result.proposed === "object" ? {
+      title: typeof result.proposed.title === "string" ? result.proposed.title.slice(0, 300) : "",
+      description: typeof result.proposed.description === "string" ? result.proposed.description.slice(0, 500) : ""
+    } : null
+  };
   job.completed_at = Date.now();
   await env.WP_REPAIR_QUEUE.put(key, JSON.stringify(job), { expirationTtl: 30 * 86400 });
   return json({ ok: true, status: job.status });
