@@ -60,6 +60,7 @@ async function enqueueWordPressRepair(env: Env, targetUrl: string, action: "prev
   if (site.origin !== target.origin) throw new Error("The target URL must belong to the connected WordPress site.");
   const id = crypto.randomUUID();
   const key = "site:" + encodeURIComponent(site.origin.toLowerCase()) + ":job:" + id;
+  // Keep queued work available across low-traffic WordPress hosts that sync manually.
   const job = {
     id, site: site.origin, action, target: target.toString(),
     title: action === "preview" || action === "apply" ? title : "",
