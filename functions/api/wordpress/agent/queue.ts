@@ -119,6 +119,9 @@ export const onRequestPost = async ({ request, env }: Context) => {
     backup_id: typeof result.backup_id === "string" ? result.backup_id.slice(0, 80) : "",
     preview: result.preview === true,
     rollback_preview: result.rollback_preview === true,
+    applied: result.applied === true,
+    rolled_back: result.rolled_back === true,
+    verified: result.verified === true,
     post_id: Number.isInteger(result.post_id) ? result.post_id : null,
     seo_plugin: typeof result.seo_plugin === "string" ? result.seo_plugin.slice(0, 40) : "",
     current: result.current && typeof result.current === "object" ? {
