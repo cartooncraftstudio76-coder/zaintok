@@ -51,6 +51,44 @@ export const onRequestGet = async ({ request, env }: Context) => {
     try { job = JSON.parse(rawJob); } catch { return json({ error: "Stored repair job is invalid." }, 500); }
     const result = job.result || null;
     let approval_token: string | null = null;
+    if (job.status === "completed" && result?.ok && job.action === "preview") {
+      const validPreview = result.preview === true &&
+        Number.isInteger(result.post_id) && result.post_id > 0 &&
+        typeof result.seo_plugin === "string" && result.seo_plugin.length > 0 &&
+        result.current && typeof result.current === "object" &&
+        typeof result.current.title === "string" && typeof result.current.description === "string" &&
+        result.proposed && typeof result.proposed === "object" &&
+        typeof result.proposed.title === "string" && typeof result.proposed.description === "string";
+      if (!validPreview) {
+        return json({
+          ok: false,
+          error: "WordPress agent completed the job but did not return the required preview data (preview flag, page ID, SEO plugin, current values and proposed values). No approval token was issued. Check the deployed Zaintok Functions and installed bridge version.",
+          job_id: job.id,
+          status: job.status,
+          action: job.action,
+          result,
+          approval_token: null
+        }, 502);
+      }
+    }
+    if (job.status === "completed" && result?.ok && job.action === "rollback-preview") {
+      const validRollbackPreview = result.rollback_preview === true &&
+        typeof result.backup_id === "string" && result.backup_id.length > 0 &&
+        Number.isInteger(result.post_id) && result.post_id > 0 &&
+        result.current && typeof result.current === "object" &&
+        result.proposed && typeof result.proposed === "object";
+      if (!validRollbackPreview) {
+        return json({
+          ok: false,
+          error: "WordPress agent completed the rollback preview but returned incomplete backup or metadata details. No approval token was issued.",
+          job_id: job.id,
+          status: job.status,
+          action: job.action,
+          result,
+          approval_token: null
+        }, 502);
+      }
+    }
     if (job.status === "completed" && result?.ok && (job.action === "preview" || job.action === "rollback-preview")) {
       if (!env.REPAIR_SIGNING_SECRET || env.REPAIR_SIGNING_SECRET.length < 32) return json({ error: "Repair signing secret is not configured." }, 503);
       const scope = job.action === "rollback-preview"
