@@ -412,20 +412,20 @@ export const onRequestPost = async ({request}: PagesContext) => {
       topLinkedPages:pages.map((page:any)=>({url:page.url,title:page.title || page.url,inbound:page.inboundInternalLinks || 0})).filter((page:any)=>page.inbound>0).sort((a:any,b:any)=>b.inbound-a.inbound).slice(0,5)
     };
     const allChecks = pages.flatMap(p=>p.checks || []);
-    const homepage = homepageDiagnostics.homepage;
+    const homepageQuality = homepageDiagnostics.homepageQuality;
     const crawlQualityWarnings:string[] = [];
-    if (!homepage || homepage.status < 200 || homepage.status >= 300) crawlQualityWarnings.push("Homepage did not return a successful response.");
-    if (homepage && !/text\\/html|application\\/xhtml\\+xml/i.test(homepage.contentType || "")) crawlQualityWarnings.push("Homepage response was not HTML.");
-    if (homepage?.htmlLooksLikeChallenge) crawlQualityWarnings.push("Homepage response resembles a security challenge or access-denied page.");
-    if (homepage && homepage.htmlCharacters < 500) crawlQualityWarnings.push("Homepage HTML response is unusually small.");
-    if (homepage && homepage.anchorTags > 0 && homepage.extractedInternalLinks === 0) crawlQualityWarnings.push("HTML contains anchor tags but no same-origin links were extracted.");
-    if (homepage && homepage.extractedInternalLinks === 0 && sitemapEntries.length === 0) crawlQualityWarnings.push("No internal links or sitemap URLs were discovered; site coverage cannot be confirmed.");
-    if (pages.length === 1 && discovered === 0 && (homepage?.extractedInternalLinks || 0) === 0 && sitemapEntries.length === 0) crawlQualityWarnings.push("Only the homepage was crawled. Treat page-level SEO findings as provisional.");
+    if (!homepageQuality || homepageQuality.status < 200 || homepageQuality.status >= 300) crawlQualityWarnings.push("Homepage did not return a successful response.");
+    if (homepageQuality && !/text\/html|application\/xhtml\\+xml/i.test(homepageQuality.contentType || "")) crawlQualityWarnings.push("Homepage response was not HTML.");
+    if (homepageQuality?.htmlLooksLikeChallenge) crawlQualityWarnings.push("Homepage response resembles a security challenge or access-denied page.");
+    if (homepageQuality && homepageQuality.htmlCharacters < 500) crawlQualityWarnings.push("Homepage HTML response is unusually small.");
+    if (homepageQuality && homepageQuality.anchorTags > 0 && homepageQuality.extractedInternalLinks === 0) crawlQualityWarnings.push("HTML contains anchor tags but no same-origin links were extracted.");
+    if (homepageQuality && homepageQuality.extractedInternalLinks === 0 && sitemapEntries.length === 0) crawlQualityWarnings.push("No internal links or sitemap URLs were discovered; site coverage cannot be confirmed.");
+    if (pages.length === 1 && discovered === 0 && (homepageQuality?.extractedInternalLinks || 0) === 0 && sitemapEntries.length === 0) crawlQualityWarnings.push("Only the homepageQuality was crawled. Treat page-level SEO findings as provisional.");
     const crawlQuality = {
       reliable: crawlQualityWarnings.length === 0,
       status: crawlQualityWarnings.length === 0 ? "reliable" : "needs-review",
       warnings: [...new Set(crawlQualityWarnings)],
-      homepage: homepage || null,
+      homepageQuality: homepageQuality || null,
       pagesDiscovered: discovered + 1,
       pagesCrawled: pages.length,
       sitemapUrls: sitemapEntries.length
