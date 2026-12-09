@@ -136,5 +136,10 @@ export const onRequestPost = async ({ request, env }: Context) => {
   };
   job.completed_at = Date.now();
   await env.WP_REPAIR_QUEUE.put(key, JSON.stringify(job), { expirationTtl: 30 * 86400 });
-  return json({ ok: true, status: job.status });
+  return json({
+    ok: true,
+    status: job.status,
+    result_schema: "wordpress-agent-v2",
+    received_fields: Object.keys(result).sort()
+  });
 };
