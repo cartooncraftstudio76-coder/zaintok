@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Zaintok Safe SEO Repair Bridge
  * Description: Authenticated REST bridge for Zaintok SEO metadata preview, backup, apply and rollback.
- * Version: 1.2.3
+ * Version: 1.2.4
  * Author: Zaintok
  */
 
@@ -86,7 +86,15 @@ final class Zaintok_Safe_Repair_Bridge {
         echo '<form method="post" action="' . esc_url(admin_url('admin-post.php')) . '">';
         echo '<input type="hidden" name="action" value="zaintok_sync_now">';
         wp_nonce_field('zaintok_sync_now');
-        echo '<p><button class="button button-primary" type="submit">Sync now</button></p></form></div>';
+        echo '<p><button class="button button-primary" type="submit">Sync now</button></p></form>';
+        $last_ack = get_option('zaintok_last_acknowledgement', []);
+        echo '<hr><h2>Last acknowledgement</h2>';
+        if (is_array($last_ack) && !empty($last_ack)) {
+            echo '<p>Latest response received from Zaintok queue endpoint:</p><pre style="max-width:100%;overflow:auto;background:#f6f7f7;padding:12px;">' . esc_html(wp_json_encode($last_ack, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES)) . '</pre>';
+        } else {
+            echo '<p>No acknowledgement has been recorded yet. Run Sync now after a repair job has been processed.</p>';
+        }
+        echo '</div>';
     }
 
     public static function handle_sync_now() {
@@ -111,7 +119,7 @@ final class Zaintok_Safe_Repair_Bridge {
 
     private static function send_signed_status() {
         $seo = defined('RANK_MATH_VERSION') ? 'Rank Math' : (defined('WPSEO_VERSION') ? 'Yoast SEO' : 'none');
-        $payload = ['plugin' => 'Zaintok Safe SEO Repair Bridge', 'version' => '1.2.3', 'wordpress' => get_bloginfo('version'), 'php' => PHP_VERSION, 'seo_plugin' => $seo, 'queue_worker' => 'available', 'sent_at' => gmdate('c')];
+        $payload = ['plugin' => 'Zaintok Safe SEO Repair Bridge', 'version' => '1.2.4', 'wordpress' => get_bloginfo('version'), 'php' => PHP_VERSION, 'seo_plugin' => $seo, 'queue_worker' => 'available', 'sent_at' => gmdate('c')];
         return self::queue_request('heartbeat', '', $payload);
     }
 
@@ -191,7 +199,14 @@ final class Zaintok_Safe_Repair_Bridge {
             'current' => !is_wp_error($result) && !empty($result['current']) ? $result['current'] : null,
             'proposed' => !is_wp_error($result) && !empty($result['proposed']) ? $result['proposed'] : null,
         ];
-            self::queue_request('ack', $job_id, $ack);
+            $ack_response = self::queue_request('ack', $job_id, $ack);
+            $diagnostic = [
+                'recorded_at' => gmdate('c'),
+                'job_id' => $job_id,
+                'sent_fields' => array_keys($ack),
+                'response' => is_wp_error($ack_response) ? ['error' => $ack_response->get_error_message()] : $ack_response,
+            ];
+            update_option('zaintok_last_acknowledgement', $diagnostic, false);
         } finally {
             delete_option($lock_key);
         }
