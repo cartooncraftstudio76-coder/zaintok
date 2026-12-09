@@ -412,6 +412,24 @@ export const onRequestPost = async ({request}: PagesContext) => {
       topLinkedPages:pages.map((page:any)=>({url:page.url,title:page.title || page.url,inbound:page.inboundInternalLinks || 0})).filter((page:any)=>page.inbound>0).sort((a:any,b:any)=>b.inbound-a.inbound).slice(0,5)
     };
     const allChecks = pages.flatMap(p=>p.checks || []);
+    const homepage = homepageDiagnostics.homepage;
+    const crawlQualityWarnings:string[] = [];
+    if (!homepage || homepage.status < 200 || homepage.status >= 300) crawlQualityWarnings.push("Homepage did not return a successful response.");
+    if (homepage && !/text\\/html|application\\/xhtml\\+xml/i.test(homepage.contentType || "")) crawlQualityWarnings.push("Homepage response was not HTML.");
+    if (homepage?.htmlLooksLikeChallenge) crawlQualityWarnings.push("Homepage response resembles a security challenge or access-denied page.");
+    if (homepage && homepage.htmlCharacters < 500) crawlQualityWarnings.push("Homepage HTML response is unusually small.");
+    if (homepage && homepage.anchorTags > 0 && homepage.extractedInternalLinks === 0) crawlQualityWarnings.push("HTML contains anchor tags but no same-origin links were extracted.");
+    if (homepage && homepage.extractedInternalLinks === 0 && sitemapEntries.length === 0) crawlQualityWarnings.push("No internal links or sitemap URLs were discovered; site coverage cannot be confirmed.");
+    if (pages.length === 1 && discovered === 0 && (homepage?.extractedInternalLinks || 0) === 0 && sitemapEntries.length === 0) crawlQualityWarnings.push("Only the homepage was crawled. Treat page-level SEO findings as provisional.");
+    const crawlQuality = {
+      reliable: crawlQualityWarnings.length === 0,
+      status: crawlQualityWarnings.length === 0 ? "reliable" : "needs-review",
+      warnings: [...new Set(crawlQualityWarnings)],
+      homepage: homepage || null,
+      pagesDiscovered: discovered + 1,
+      pagesCrawled: pages.length,
+      sitemapUrls: sitemapEntries.length
+    };
     const summary = {
       pagesCrawled:pages.length,
       pagesDiscovered:discovered + 1,
@@ -422,7 +440,7 @@ export const onRequestPost = async ({request}: PagesContext) => {
       totalChecks:allChecks.length
     };
     const hasMore = queue.length > 0 || budgetReached;
-    return Response.json({url:origin,scannedAt:new Date().toISOString(),limit,summary,pages,brokenLinks,linkAnalysis,indexability,hasMore,budgetReached,requestBudget:{used:requestBudget.used,limit:requestBudget.limit},note:"Crawls the public website from its homepage, same-origin HTML links and sitemap URLs discovered in robots.txt or the default sitemap. Each run is capped by both the 50-page limit and a safe outbound-request budget to avoid Cloudflare Worker subrequest failures. If the request budget is reached, the crawl stops safely and reports whether undiscovered work remained; a later run starts a fresh crawl. This is a technical audit, not a ranking prediction."},{headers:{"Cache-Control":"no-store"}});
+    return Response.json({url:origin,scannedAt:new Date().toISOString(),limit,summary,pages,brokenLinks,linkAnalysis,indexability,crawlQuality,hasMore,budgetReached,requestBudget:{used:requestBudget.used,limit:requestBudget.limit},note:"Crawls the public website from its homepage, same-origin HTML links and sitemap URLs discovered in robots.txt or the default sitemap. Each run is capped by both the 50-page limit and a safe outbound-request budget to avoid Cloudflare Worker subrequest failures. If the request budget is reached, the crawl stops safely and reports whether undiscovered work remained; a later run starts a fresh crawl. This is a technical audit, not a ranking prediction."},{headers:{"Cache-Control":"no-store"}});
   } catch(e) {
     return Response.json({error:e instanceof Error?e.message:"Crawler failed."},{status:400});
   }
