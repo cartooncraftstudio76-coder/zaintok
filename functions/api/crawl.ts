@@ -142,6 +142,32 @@ async function readHtml(response: Response) {
   }
   return result + decoder.decode();
 }
+
+function detectHostingChallenge(html: string, headers: Headers) {
+  const sample = html.slice(0, 20_000).toLowerCase();
+  const signals = [
+    /<script[^>]+src=["'][^"']*\/aes\.js/i.test(sample) && /document\.cookie/i.test(sample),
+    /__test=/.test(sample) && /location\.href|window\.location/i.test(sample),
+    /checking your browser|just a moment\.\.\.|attention required|security check|verify you are human/i.test(sample),
+    /cf-challenge|cf-browser-verification|challenge-platform/i.test(sample),
+    /captcha|robot check|automated requests/i.test(sample)
+  ];
+  const matched = signals.filter(Boolean).length;
+  const server = (headers.get("server") || "").toLowerCase();
+  const challenge = matched > 0;
+  return {
+    detected: challenge,
+    reason: challenge ? "Hosting/security challenge HTML was returned instead of the expected page." : "",
+    signalsMatched: matched,
+    server
+  };
+}
+
+function safeEvidenceSnippet(html: string) {
+  return html.slice(0, 1000)
+    .replace(/(document\.cookie\s*=\s*["'][^"']*["'])/gi, "document.cookie=[REDACTED]")
+    .replace(/(__test=)[^;"'\s]+/gi, "$1[REDACTED]");
+}
 export const onRequestPost = async ({request}: PagesContext) => {
   try {
     const body = await request.json() as {url?: string; maxPages?: number};
@@ -202,6 +228,37 @@ export const onRequestPost = async ({request}: PagesContext) => {
           continue;
         }
         const html = await readHtml(response);
+        const challenge = detectHostingChallenge(html, response.headers);
+        const responseHeaders = {
+          contentType: type,
+          server: response.headers.get("server") || "",
+          poweredBy: response.headers.get("x-powered-by") || "",
+          cacheStatus: response.headers.get("cf-cache-status") || "",
+          contentLength: response.headers.get("content-length") || ""
+        };
+        item.fetchEvidence = {
+          status: response.status,
+          finalUrl: resolvedUrl,
+          responseHeaders,
+          responseCharacters: html.length,
+          rawSnippet: safeEvidenceSnippet(html),
+          challengeDetected: challenge.detected,
+          challengeReason: challenge.reason,
+          challengeSignalsMatched: challenge.signalsMatched,
+          server: challenge.server
+        };
+        if (challenge.detected) {
+          item.checks.push({
+            id: "hosting-challenge",
+            status: "warning",
+            label: "Hosting challenge detected",
+            detail: "The server returned a security/interstitial page, not the website homepage. SEO checks were skipped to avoid false findings.",
+            classification: "challenge",
+            evidence: item.fetchEvidence
+          });
+          pages.push(item);
+          continue;
+        }
         const title = textOf((html.match(/<title\b[^>]*>([\s\S]*?)<\/title>/i)||[])[1] || "");
         const description = meta(html,"description");
         const h1s = [...html.matchAll(/<h1\b[^>]*>([\s\S]*?)<\/h1>/gi)].map(m=>textOf(m[1])).filter(Boolean);
