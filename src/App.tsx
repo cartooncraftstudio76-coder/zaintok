@@ -595,6 +595,20 @@ export default function App() {
             {crawlResult.indexability.sitemap.errors.length>0 && <div className="notice">{crawlResult.indexability.sitemap.errors.join(' · ')}</div>}
             <p className="scan-disclaimer">Sitemap comparison uses same-origin sitemap URLs parsed in this run (up to 1,000 entries). A URL missing from the sitemap is a review item, not automatically an indexing error.</p>
           </section>}
+          <section className="panel" style={{marginTop:18,padding:18,borderColor:"#9bb7e8"}}>
+            <div className="panel-heading"><div><div className="eyebrow">CRAWLER DEBUG DATA</div><h3>Homepage & discovery diagnostics</h3><p>Technical evidence from this crawl. Missing values are shown explicitly.</p></div><span className="workflow-badge">{crawlResult.crawlQuality?.status || "unknown"}</span></div>
+            <div className="scan-summary">
+              <div><b>{crawlResult.indexability?.diagnostics?.homepage?.status ?? "—"}</b><span>Homepage HTTP</span></div>
+              <div><b>{crawlResult.indexability?.diagnostics?.homepage?.htmlCharacters ?? "—"}</b><span>HTML characters</span></div>
+              <div><b>{crawlResult.indexability?.diagnostics?.homepage?.anchorTags ?? "—"}</b><span>Anchor tags</span></div>
+              <div><b>{crawlResult.indexability?.diagnostics?.homepage?.extractedInternalLinks ?? "—"}</b><span>Links extracted</span></div>
+            </div>
+            <div className="diagnosis-grid" style={{marginTop:12}}>
+              <div><h4>Homepage response</h4><p>Final URL: {crawlResult.indexability?.diagnostics?.homepage?.finalUrl || "Not returned"}</p><p>Content-Type: {crawlResult.indexability?.diagnostics?.homepage?.contentType || "Not returned"}</p><p>Title detected: {crawlResult.indexability?.diagnostics?.homepage?.titleFound == null ? "Not returned" : crawlResult.indexability.diagnostics.homepage.titleFound ? "Yes" : "No"}</p><p>H1 headings: {crawlResult.indexability?.diagnostics?.homepage?.h1Count ?? "Not returned"}</p><p>Challenge detected: {crawlResult.indexability?.diagnostics?.homepage?.htmlLooksLikeChallenge == null ? "Not returned" : crawlResult.indexability.diagnostics.homepage.htmlLooksLikeChallenge ? "Yes" : "No"}</p></div>
+              <div><h4>Sitemap discovery</h4><p>robots.txt HTTP: {crawlResult.indexability?.robotsTxt?.status ?? "Not returned"}</p><p>robots.txt bytes: {crawlResult.indexability?.diagnostics?.robotsBytes ?? "Not returned"}</p><p>Sitemap candidates: {crawlResult.indexability?.diagnostics?.sitemapCandidates?.length ?? "Not returned"}</p><p>Sitemap URLs found: {crawlResult.indexability?.sitemap?.urlCount ?? "Not returned"}</p></div>
+            </div>
+            {(crawlResult.crawlQuality?.warnings || []).map((warning:string,i:number)=><p key={i} className="notice">{warning}</p>)}
+          </section>
           <div className="crawl-page-list">{crawlResult.pages?.map((page: any) => <details className="crawl-page" key={page.url}>
                     <summary><span className={page.status >= 200 && page.status < 400 ? 'crawl-http good' : 'crawl-http bad'}>{page.status || 'ERR'}</span><span className="crawl-page-title">{page.title || page.url}</span><span className="crawl-page-url">{page.url}</span><span className="crawl-page-count">{page.checks?.filter((c: any) => c.status !== 'pass').length || 0} issues</span></summary>
                     <div className="crawl-checks">{page.checks?.map((item: any) => <div className="scan-check" key={item.id}><span className={`check-status ${item.status}`}>{item.status === 'pass' ? <CheckCircle2 size={15}/> : item.status === 'error' ? <X size={15}/> : <CircleHelp size={15}/>}</span><div><b>{item.label}</b><p>{item.detail}</p></div><span className={`status-label ${item.status}`}>{item.status}</span></div>)}</div>
