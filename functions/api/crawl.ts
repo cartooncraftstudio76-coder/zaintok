@@ -277,8 +277,16 @@ export const onRequestPost = async ({request}: PagesContext) => {
           continue;
         }
         let html = await readHtml(response);
+        const primaryHtml = html;
+        const safeResponseHeaders: Record<string,string> = {};
+        for (const name of ["content-type","server","cf-ray","cf-cache-status","cache-control","location","via","x-powered-by","date"]) {
+          const value = response.headers.get(name);
+          if (value) safeResponseHeaders[name] = value;
+        }
+        const challengePattern = /aes\\.js|__test\\s*=|[?&]i=1|document\\.cookie/i;
+        const primaryChallengeSignal = html.length < 2000 && challengePattern.test(html);
         let fetchProfile = "desktop-browser-like";
-        let fetchComparison: any = { primaryHtmlCharacters: html.length, primaryStatus: response.status };
+        let fetchComparison: any = { primaryHtmlCharacters: html.length, primaryStatus: response.status, primaryHeaders: safeResponseHeaders, primaryRawPreview: html.slice(0,1000), primaryChallengeSignal };
         // Compare a conventional search crawler UA when the first raw HTML looks incomplete.
         // This is an HTTP comparison only; neither request executes client-side JavaScript.
         const primaryLooksIncomplete = html.length < 1500 || !/<title\b/i.test(html) ||
@@ -291,6 +299,14 @@ export const onRequestPost = async ({request}: PagesContext) => {
             fetchComparison.alternateStatus = alternate.response.status;
             fetchComparison.alternateHtmlCharacters = alternateHtml.length;
             fetchComparison.alternateUserAgent = "ZaintokCrawler/0.4";
+            fetchComparison.alternateRawPreview = alternateHtml.slice(0,1000);
+            const alternateHeaders: Record<string,string> = {};
+            for (const name of ["content-type","server","cf-ray","cf-cache-status","cache-control","location","via","x-powered-by","date"]) {
+              const value = alternate.response.headers.get(name);
+              if (value) alternateHeaders[name] = value;
+            }
+            fetchComparison.alternateHeaders = alternateHeaders;
+            fetchComparison.alternateChallengeSignal = alternateHtml.length < 2000 && challengePattern.test(alternateHtml);
             const score = (value: string) => (/<title\b/i.test(value) ? 100 : 0) + (/<h1\b/i.test(value) ? 30 : 0) + ((value.match(/<(?:a|area)\b/gi) || []).length * 2) + Math.min(value.length, 10000) / 1000;
             if (score(alternateHtml) > score(html)) {
               html = alternateHtml;
@@ -300,6 +316,27 @@ export const onRequestPost = async ({request}: PagesContext) => {
           } catch (error) {
             fetchComparison.alternateError = error instanceof Error ? error.message : "Alternate request failed";
           }
+        }
+        const challengeDetected = fetchComparison.primaryChallengeSignal === true ||
+          (fetchComparison.alternateChallengeSignal === true && fetchComparison.selectedProfile === "crawler-fallback");
+        const rawHtmlIncomplete = html.length < 1000 && !/<title\b/i.test(html) &&
+          !/<(?:a|area)\b/i.test(html) && !/<h1\b/i.test(html);
+        if (isHomepageRequest) homepageDiagnostics.homepage = {
+          requestedUrl:currentString,finalUrl:resolvedUrl,status:response.status,contentType:type,attempts,
+          fetchProfile,fetchComparison,htmlCharacters:html.length,anchorTags:(html.match(/<(?:a|area)\b/gi)||[]).length,
+          extractedInternalLinks:0,titleFound:false,h1Count:0,htmlLooksLikeChallenge:challengeDetected,
+          challengeDetected,rawHtmlIncomplete,rawResponsePreview:html.slice(0,1000),responseHeaders:safeResponseHeaders
+        };
+        if (challengeDetected || rawHtmlIncomplete) {
+          const label = challengeDetected ? "Bot challenge detected — results unverified" : "Crawl blocked or incomplete";
+          const detail = challengeDetected
+            ? "The short HTML response contains a known JavaScript challenge marker (aes.js, __test, document.cookie or ?i=1). Zaintok cannot execute this challenge, so page-level SEO checks were skipped."
+            : "The server returned unusually small raw HTML with no detectable title, headings or links. The response is insufficient to verify page-level SEO; this is not a confirmed website SEO defect.";
+          item.verification = "unverified";
+          item.fetchLimitation = challengeDetected ? "bot-challenge" : "incomplete-response";
+          item.checks.push({id:"fetch-limitation",status:"warning",label,detail,classification:"unverified"});
+          pages.push(item);
+          continue;
         }
         const title = textOf((html.match(/<title\b[^>]*>([\s\S]*?)<\/title>/i)||[])[1] || "");
         const description = meta(html,"description");
@@ -442,7 +479,8 @@ export const onRequestPost = async ({request}: PagesContext) => {
     const crawlQualityWarnings:string[] = [];
     if (!homepageQuality || homepageQuality.status < 200 || homepageQuality.status >= 300) crawlQualityWarnings.push("Homepage did not return a successful response.");
     if (homepageQuality && !/text\/html|application\/xhtml\+xml/i.test(homepageQuality.contentType || "")) crawlQualityWarnings.push("Homepage response was not HTML.");
-    if (homepageQuality?.htmlLooksLikeChallenge) crawlQualityWarnings.push("Homepage response resembles a security challenge or access-denied page.");
+    if (homepageQuality?.challengeDetected) crawlQualityWarnings.push("Bot challenge detected, results unverified. Page-level SEO checks were skipped.");
+    else if (homepageQuality?.rawHtmlIncomplete) crawlQualityWarnings.push("Crawl blocked or incomplete. Page-level SEO checks were skipped because the raw HTML response was insufficient.");
     if (homepageQuality && homepageQuality.htmlCharacters < 500) crawlQualityWarnings.push("Homepage HTML response is unusually small.");
     if (homepageQuality?.likelyJavaScriptShell) crawlQualityWarnings.push("Homepage raw HTML is incomplete. Page-level SEO findings are unverified, not confirmed errors.");
     if (homepageQuality && homepageQuality.htmlCharacters < 1500 && !homepageQuality.titleFound && homepageQuality.h1Count === 0) crawlQualityWarnings.push("The fetched homepage has no detectable title or H1 in raw HTML. Confirm the public, logged-out source before treating missing metadata as a verified SEO defect.");
