@@ -222,11 +222,8 @@ export const onRequestPost = async ({request}: PagesContext) => {
           pages.push(item);
           continue;
         }
-        if (!/text\/html|application\/xhtml\+xml/i.test(type)) {
-          item.checks.push({id:"content",status:"warning",label:"HTML page",detail:"URL did not return HTML content."});
-          pages.push(item);
-          continue;
-        }
+        // Capture the response body and headers before deciding whether it is HTML.
+        // Some hosting challenges return HTTP 200 with a non-HTML content type.
         const html = await readHtml(response);
         const challenge = detectHostingChallenge(html, response.headers);
         const responseHeaders = {
@@ -252,10 +249,15 @@ export const onRequestPost = async ({request}: PagesContext) => {
             id: "hosting-challenge",
             status: "warning",
             label: "Hosting challenge detected",
-            detail: "The server returned a security/interstitial page, not the website homepage. SEO checks were skipped to avoid false findings.",
+            detail: "The server returned a security/interstitial page, not the expected website content. SEO checks were skipped to avoid false findings.",
             classification: "challenge",
             evidence: item.fetchEvidence
           });
+          pages.push(item);
+          continue;
+        }
+        if (!/text\/html|application\/xhtml\+xml/i.test(type)) {
+          item.checks.push({id:"content",status:"warning",label:"HTML page",detail:"URL did not return HTML content. The response evidence is shown above."});
           pages.push(item);
           continue;
         }
