@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - feature/auto-repair-integrations
+      - fix/npm-babel-404
   pull_request:
 
 jobs:

@@ -4,6 +4,14 @@ const MAX_PAGES = 50;
 const MAX_HTML_BYTES = 1_000_000;
 const MAX_SITEMAP_URLS = 1000;
 const TIMEOUT_MS = 10_000;
+// Cloudflare Workers Free allows a limited number of outbound subrequests per invocation.
+// Keep a safety margin for redirects/retries instead of letting the platform abort the Worker.
+const MAX_SUBREQUESTS = 48;
+type RequestBudget = { used: number; limit: number };
+function consumeRequest(budget: RequestBudget) {
+  if (budget.used >= budget.limit) throw new Error("CRAWL_REQUEST_BUDGET_REACHED");
+  budget.used++;
+}
 
 function blockedHost(hostname: string): boolean {
   const host = hostname.toLowerCase().replace(/^\[|\]$/g, "");
@@ -29,7 +37,7 @@ function validateUrl(value: string): URL {
 const RETRYABLE_STATUS = new Set([408, 425, 429, 500, 502, 503, 504]);
 const MAX_FETCH_ATTEMPTS = 3;
 
-async function getPage(start: URL, origin: string) {
+async function getPage(start: URL, origin: string, budget: RequestBudget, userAgent = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36") {
   let current = new URL(start);
   let attemptsUsed = 0;
   for (let hop = 0; hop <= 3; hop++) {
@@ -42,12 +50,14 @@ async function getPage(start: URL, origin: string) {
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
       try {
+        consumeRequest(budget);
         response = await fetch(current.toString(), {
           redirect: "manual", signal: controller.signal,
-          headers: { "User-Agent": "ZaintokCrawler/0.2", "Accept": "text/html,application/xhtml+xml,*/*;q=0.4" }
+          headers: { "User-Agent": userAgent, "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8", "Accept-Language": "en-US,en;q=0.9", "Cache-Control": "no-cache" }
         });
         lastError = null;
       } catch (error) {
+        if (error instanceof Error && error.message === "CRAWL_REQUEST_BUDGET_REACHED") throw error;
         lastError = error;
       } finally {
         clearTimeout(timer);
@@ -87,9 +97,13 @@ function meta(html: string, key: string) {
 }
 function extractLinks(html: string, base: URL, origin: string): string[] {
   const found = new Set<string>();
-  for (const m of html.matchAll(/<a\b[^>]*href\s*=\s*["']([^"'\s]+)["']/gi)) {
+  // Accept quoted and unquoted href values; WordPress themes and builders do not all serialize attributes identically.
+  for (const tag of html.matchAll(/<(?:a|area)\b[^>]*>/gi)) {
+    const hrefMatch = tag[0].match(/\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i);
+    const rawHref = hrefMatch?.[1] ?? hrefMatch?.[2] ?? hrefMatch?.[3];
+    if (!rawHref) continue;
     try {
-      const u = new URL(decode(m[1]), base);
+      const u = new URL(decode(rawHref.trim()), base);
       if (u.origin !== origin || !["http:","https:"].includes(u.protocol)) continue;
       if (/\.(?:jpg|jpeg|png|gif|webp|svg|pdf|zip|mp4|mp3|css|js|xml|json|ico|woff2?)(?:$|\?)/i.test(u.pathname)) continue;
       u.hash = "";
@@ -100,14 +114,15 @@ function extractLinks(html: string, base: URL, origin: string): string[] {
   }
   return [...found];
 }
-async function getAuditResource(start: URL, origin: string) {
+async function getAuditResource(start: URL, origin: string, budget: RequestBudget) {
   let current = new URL(start);
   for (let hop = 0; hop <= 3; hop++) {
     validateUrl(current.toString());
     if (current.origin !== origin) throw new Error("Audit resource redirect left the website origin.");
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 2500);
+    const timer = setTimeout(() => controller.abort(), 8000);
     try {
+      consumeRequest(budget);
       const response = await fetch(current.toString(), {
         redirect: "manual",
         signal: controller.signal,
@@ -148,7 +163,10 @@ export const onRequestPost = async ({request}: PagesContext) => {
     if (typeof body.url !== "string" || body.url.length > 2048) return Response.json({error:"Enter a valid website URL."},{status:400});
     const start = validateUrl(body.url.trim());
     const origin = start.origin;
+    const requestBudget: RequestBudget = { used: 0, limit: MAX_SUBREQUESTS };
     const limit = Math.min(MAX_PAGES, Math.max(1, Math.floor(Number(body.maxPages) || MAX_PAGES)));
+    // Users sometimes paste the WordPress dashboard URL. Audit the public site, never /wp-admin/.
+    if (/^\/wp-admin(?:\/|$)/i.test(start.pathname) || /^\/wp-login\.php$/i.test(start.pathname)) start.pathname = "/";
     start.hash = ""; start.search = "";
     const queue = [start.toString()];
     const queued = new Set(queue);
@@ -157,7 +175,62 @@ export const onRequestPost = async ({request}: PagesContext) => {
     const pages: any[] = [];
     const brokenLinks: any[] = [];
     let discovered = 0;
+    let budgetReached = false;
 
+    const robotsUrl = new URL("/robots.txt", start);
+    let robotsText = "";
+    let robotsStatus = 0;
+    try {
+      const {response,text} = await getAuditResource(robotsUrl, origin, requestBudget);
+      robotsStatus = response.status;
+      if (response.ok) robotsText = text.slice(0, 250_000);
+    } catch {}
+    const sitemapCandidates = new Set<string>([new URL("/sitemap.xml", start).toString(), new URL("/sitemap_index.xml", start).toString(), new URL("/wp-sitemap.xml", start).toString()]);
+    for (const match of robotsText.matchAll(/^\s*Sitemap:\s*(\S+)/gim)) {
+      try {
+        const sitemap = validateUrl(new URL(match[1], start).toString());
+        if (sitemap.origin === origin) sitemapCandidates.add(sitemap.toString());
+      } catch {}
+    }
+    const sitemapEntries:string[] = [];
+    const sitemapSeen = new Set<string>();
+    const sitemapErrors:string[] = [];
+    const sitemapDiagnostics:any[] = [];
+    const homepageDiagnostics:any = { robotsStatus, robotsBytes: robotsText.length, sitemapCandidates: [...sitemapCandidates], sitemapFiles: sitemapDiagnostics, homepage: null };
+    const sitemapQueue = [...sitemapCandidates];
+    while (sitemapQueue.length && sitemapSeen.size < 4 && sitemapEntries.length < MAX_SITEMAP_URLS) {
+      const sitemapUrl = sitemapQueue.shift()!;
+      if (sitemapSeen.has(sitemapUrl)) continue;
+      sitemapSeen.add(sitemapUrl);
+      try {
+        const {response,text} = await getAuditResource(validateUrl(sitemapUrl), origin, requestBudget);
+        if (!response.ok) { sitemapErrors.push(`${sitemapUrl} returned HTTP ${response.status}`); sitemapDiagnostics.push({url:sitemapUrl,status:response.status,contentType:response.headers.get("content-type")||"",bytes:text.length,locCount:0,error:"Non-success HTTP response"}); continue; }
+        const xml = text;
+        const locs = [...xml.matchAll(/<loc>\s*([\s\S]*?)\s*<\/loc>/gi)].map((m:any)=>decode(m[1].trim()));
+        sitemapDiagnostics.push({url:sitemapUrl,status:response.status,contentType:response.headers.get("content-type")||"",bytes:text.length,locCount:locs.length,isIndex:/<sitemapindex\b/i.test(xml)});
+        const isIndex = /<sitemapindex\b/i.test(xml);
+        for (const loc of locs) {
+          try {
+            const parsed = validateUrl(new URL(loc, sitemapUrl).toString());
+            if (parsed.origin !== origin) continue;
+            parsed.hash = ""; parsed.search = "";
+            if (parsed.pathname.length > 1 && parsed.pathname.endsWith("/")) parsed.pathname = parsed.pathname.slice(0,-1);
+            if (isIndex) { if (!sitemapSeen.has(parsed.toString()) && sitemapQueue.length < 4) sitemapQueue.push(parsed.toString()); }
+            else if (sitemapEntries.length < MAX_SITEMAP_URLS) sitemapEntries.push(parsed.toString());
+          } catch {}
+        }
+      } catch (error) {
+        const message = error instanceof Error ? error.message : "fetch failed";
+        sitemapErrors.push(`${sitemapUrl}: ${message}`);
+        sitemapDiagnostics.push({url:sitemapUrl,status:0,contentType:"",bytes:0,locCount:0,error:message});
+      }
+    }
+    // Seed the crawl queue with same-origin URLs discovered in robots.txt/sitemaps.
+    for (const sitemapEntry of sitemapEntries) {
+      if (!queued.has(sitemapEntry) && !visited.has(sitemapEntry) && queued.size < 5000) {
+        queued.add(sitemapEntry); queue.push(sitemapEntry); discovered++;
+      }
+    }
     while (queue.length && pages.length < limit) {
       const currentString = queue.shift()!;
       if (visited.has(currentString)) continue;
@@ -166,8 +239,9 @@ export const onRequestPost = async ({request}: PagesContext) => {
       try { pageUrl = validateUrl(currentString); } catch { continue; }
       if (pageUrl.origin !== origin) continue;
 
+      const isHomepageRequest = currentString === start.toString();
       try {
-        const {response, finalUrl, attempts} = await getPage(pageUrl, origin);
+        const {response, finalUrl, attempts} = await getPage(pageUrl, origin, requestBudget);
         // Normalize the redirect destination the same way discovered links are normalized.
         // This prevents .html aliases, query variants, and trailing-slash variants being recrawled.
         const normalizedFinalUrl = new URL(finalUrl.toString());
@@ -182,6 +256,7 @@ export const onRequestPost = async ({request}: PagesContext) => {
         visited.add(resolvedUrl);
         const type = response.headers.get("content-type") || "";
         const item: any = {url:resolvedUrl, requestedUrl:currentString, finalUrl:resolvedUrl, status:response.status, title:"", description:"", h1Count:0, h2Count:0, internalLinks:0, checks:[], linkUrls:[]};
+        if (isHomepageRequest) homepageDiagnostics.homepage = {requestedUrl:currentString,finalUrl:resolvedUrl,status:response.status,contentType:type,attempts,htmlCharacters:0,anchorTags:0,extractedInternalLinks:0,titleFound:false,h1Count:0,htmlLooksLikeChallenge:false};
         if (!response.ok) {
           const transient = [408, 425, 429, 500, 502, 503, 504].includes(response.status);
           const detail = response.status === 503
@@ -201,12 +276,75 @@ export const onRequestPost = async ({request}: PagesContext) => {
           pages.push(item);
           continue;
         }
-        const html = await readHtml(response);
+        let html = await readHtml(response);
+        const primaryHtml = html;
+        const safeResponseHeaders: Record<string,string> = {};
+        for (const name of ["content-type","server","cf-ray","cf-cache-status","cache-control","location","via","x-powered-by","date"]) {
+          const value = response.headers.get(name);
+          if (value) safeResponseHeaders[name] = value;
+        }
+        const challengePattern = /aes\.js|__test\s*=|[?&]i=1|document\.cookie/i;
+        const primaryChallengeSignal = html.length < 2000 && challengePattern.test(html);
+        let fetchProfile = "desktop-browser-like";
+        let fetchComparison: any = { primaryHtmlCharacters: html.length, primaryStatus: response.status, primaryHeaders: safeResponseHeaders, primaryRawPreview: html.slice(0,1000), primaryChallengeSignal };
+        // Compare a conventional search crawler UA when the first raw HTML looks incomplete.
+        // This is an HTTP comparison only; neither request executes client-side JavaScript.
+        const primaryLooksIncomplete = html.length < 1500 || !/<title\b/i.test(html) ||
+          (!/<(?:a|area)\b/i.test(html) && !/<h1\b/i.test(html));
+        if (primaryLooksIncomplete && requestBudget.used < requestBudget.limit) {
+          try {
+            const alternate = await getPage(finalUrl, origin, requestBudget, "ZaintokCrawler/0.4");
+            const alternateHtml = alternate.response.ok && /text\/html|application\/xhtml\+xml/i.test(alternate.response.headers.get("content-type") || "")
+              ? await readHtml(alternate.response) : "";
+            fetchComparison.alternateStatus = alternate.response.status;
+            fetchComparison.alternateHtmlCharacters = alternateHtml.length;
+            fetchComparison.alternateUserAgent = "ZaintokCrawler/0.4";
+            fetchComparison.alternateRawPreview = alternateHtml.slice(0,1000);
+            const alternateHeaders: Record<string,string> = {};
+            for (const name of ["content-type","server","cf-ray","cf-cache-status","cache-control","location","via","x-powered-by","date"]) {
+              const value = alternate.response.headers.get(name);
+              if (value) alternateHeaders[name] = value;
+            }
+            fetchComparison.alternateHeaders = alternateHeaders;
+            fetchComparison.alternateChallengeSignal = alternateHtml.length < 2000 && challengePattern.test(alternateHtml);
+            const score = (value: string) => (/<title\b/i.test(value) ? 100 : 0) + (/<h1\b/i.test(value) ? 30 : 0) + ((value.match(/<(?:a|area)\b/gi) || []).length * 2) + Math.min(value.length, 10000) / 1000;
+            if (score(alternateHtml) > score(html)) {
+              html = alternateHtml;
+              fetchProfile = "crawler-fallback";
+            }
+            fetchComparison.selectedProfile = fetchProfile;
+          } catch (error) {
+            fetchComparison.alternateError = error instanceof Error ? error.message : "Alternate request failed";
+          }
+        }
+        const challengeDetected = fetchProfile === "crawler-fallback"
+          ? fetchComparison.alternateChallengeSignal === true
+          : fetchComparison.primaryChallengeSignal === true;
+        const rawHtmlIncomplete = html.length < 1000 && !/<title\b/i.test(html) &&
+          !/<(?:a|area)\b/i.test(html) && !/<h1\b/i.test(html);
+        if (isHomepageRequest) homepageDiagnostics.homepage = {
+          requestedUrl:currentString,finalUrl:resolvedUrl,status:response.status,contentType:type,attempts,
+          fetchProfile,fetchComparison,htmlCharacters:html.length,anchorTags:(html.match(/<(?:a|area)\b/gi)||[]).length,
+          extractedInternalLinks:0,titleFound:false,h1Count:0,htmlLooksLikeChallenge:challengeDetected,
+          challengeDetected,rawHtmlIncomplete,rawResponsePreview:html.slice(0,1000),responseHeaders:safeResponseHeaders
+        };
+        if (challengeDetected || rawHtmlIncomplete) {
+          const label = challengeDetected ? "Bot challenge detected — results unverified" : "Crawl blocked or incomplete";
+          const detail = challengeDetected
+            ? "The short HTML response contains a known JavaScript challenge marker (aes.js, __test, document.cookie or ?i=1). Zaintok cannot execute this challenge, so page-level SEO checks were skipped."
+            : "The server returned unusually small raw HTML with no detectable title, headings or links. The response is insufficient to verify page-level SEO; this is not a confirmed website SEO defect.";
+          item.verification = "unverified";
+          item.fetchLimitation = challengeDetected ? "bot-challenge" : "incomplete-response";
+          item.checks.push({id:"fetch-limitation",status:"warning",label,detail,classification:"unverified"});
+          pages.push(item);
+          continue;
+        }
         const title = textOf((html.match(/<title\b[^>]*>([\s\S]*?)<\/title>/i)||[])[1] || "");
         const description = meta(html,"description");
         const h1s = [...html.matchAll(/<h1\b[^>]*>([\s\S]*?)<\/h1>/gi)].map(m=>textOf(m[1])).filter(Boolean);
         const h2s = [...html.matchAll(/<h2\b[^>]*>([\s\S]*?)<\/h2>/gi)].map(m=>textOf(m[1])).filter(Boolean);
         const links = extractLinks(html, finalUrl, origin);
+        if (isHomepageRequest) homepageDiagnostics.homepage = {requestedUrl:currentString,finalUrl:resolvedUrl,status:response.status,contentType:type,attempts,fetchProfile,fetchComparison,htmlCharacters:html.length,anchorTags:(html.match(/<(?:a|area)\b/gi)||[]).length,extractedInternalLinks:links.length,titleFound:!!title,h1Count:h1s.length,htmlLooksLikeChallenge:challengeDetected || /cloudflare|captcha|security check|just a moment|access denied/i.test(html.slice(0,12000)),challengeDetected,rawHtmlIncomplete,rawResponsePreview:html.slice(0,1000),responseHeaders:safeResponseHeaders,likelyJavaScriptShell:html.length < 1500 && !title && (html.match(/<script\b/gi)||[]).length > 0};
         const canonicalTag = (html.match(/<link\b[^>]*>/gi) || []).find((tag:string) => /\brel\s*=\s*["'][^"']*canonical[^"']*["']/i.test(tag)) || "";
         const canonicalHref = canonicalTag.match(/\bhref\s*=\s*["']([^"']+)["']/i)?.[1] || "";
         const robotsMeta = meta(html,"robots");
@@ -226,17 +364,19 @@ export const onRequestPost = async ({request}: PagesContext) => {
         item.robots = {meta:robotsMeta,googlebot:googlebotMeta,xRobotsTag,noindex,nofollow};
         item.imageCount = images.length;
         item.imagesMissingAlt = missingAlt;
-        item.checks.push({id:"title",status:!title?"error":title.length<10||title.length>60?"warning":"pass",label:"Title",detail:!title?"Missing page title.":`Title found (${title.length} characters).`});
-        item.checks.push({id:"description",status:!description?"error":description.length<70||description.length>160?"warning":"pass",label:"Meta description",detail:!description?"Missing meta description.":`Description found (${description.length} characters).`});
-        item.checks.push({id:"title-length",status:!title?"error":title.length<30||title.length>60?"warning":"pass",label:"SEO title length",detail:`Title contains ${title.length} characters (recommended: about 30–60).`});
-        item.checks.push({id:"description-length",status:!description?"error":description.length<70||description.length>160?"warning":"pass",label:"Meta description length",detail:`Description contains ${description.length} characters (recommended: about 70–160).`});
-        item.checks.push({id:"h1",status:h1s.length===0?"error":h1s.length>1?"warning":"pass",label:"H1 heading",detail:h1s.length===0?"No H1 heading found.":`${h1s.length} H1 heading(s) found.`});
-        item.checks.push({id:"h2",status:h2s.length===0?"warning":"pass",label:"H2 headings",detail:`${h2s.length} H2 heading(s) found.`});
+        const unverifiedRaw = html.length < 1500 && !title && h1s.length === 0;
+        item.verification = unverifiedRaw ? "unverified" : "verified";
+        item.checks.push({id:"title",status:!title?(unverifiedRaw?"warning":"error"):"pass",label:unverifiedRaw&&!title?"Title (unverified)":"Title",detail:!title?(unverifiedRaw?"Could not verify from incomplete raw HTML; not a confirmed SEO defect.":"Missing page title."):`Title found (${title.length} characters).`,classification:unverifiedRaw&&!title?"unverified":"confirmed"});
+        item.checks.push({id:"description",status:!description?(unverifiedRaw?"warning":"error"):"pass",label:unverifiedRaw&&!description?"Meta description (unverified)":"Meta description",detail:!description?(unverifiedRaw?"Could not verify from incomplete raw HTML; not a confirmed SEO defect.":"Missing meta description."):`Description found (${description.length} characters).`,classification:unverifiedRaw&&!description?"unverified":"confirmed"});
+        item.checks.push({id:"title-length",status:!title?(unverifiedRaw?"warning":"error"):title.length<30||title.length>60?"warning":"pass",label:"SEO title length",detail:!title&&unverifiedRaw?"Cannot assess title length until the title is verifiable.":`Title contains ${title.length} characters (recommended: about 30–60).`,classification:!title&&unverifiedRaw?"unverified":"confirmed"});
+        item.checks.push({id:"description-length",status:unverifiedRaw?"warning":!description?"error":description.length<70||description.length>160?"warning":"pass",label:unverifiedRaw?"Meta description length (unverified)":"Meta description length",detail:unverifiedRaw?"Cannot assess description length until complete HTML is available.":!description?"Meta description is missing.":`Description contains ${description.length} characters (recommended: about 70–160).`,classification:unverifiedRaw?"unverified":"confirmed"});
+        item.checks.push({id:"h1",status:h1s.length===0?(unverifiedRaw?"warning":"error"):h1s.length>1?"warning":"pass",label:unverifiedRaw&&h1s.length===0?"H1 heading (unverified)":"H1 heading",detail:h1s.length===0?(unverifiedRaw?"Could not verify from incomplete raw HTML; not a confirmed SEO defect.":"No H1 heading found."):`${h1s.length} H1 heading(s) found.`,classification:unverifiedRaw&&h1s.length===0?"unverified":"confirmed"});
+        item.checks.push({id:"h2",status:unverifiedRaw?"warning":h2s.length===0?"warning":"pass",label:unverifiedRaw?"H2 headings (unverified)":"H2 headings",detail:unverifiedRaw?"Cannot verify heading structure from incomplete raw HTML.":`${h2s.length} H2 heading(s) found.`,classification:unverifiedRaw?"unverified":"confirmed"});
         let canonicalOrigin = "";
         try { if (item.canonical) canonicalOrigin = new URL(item.canonical).origin; } catch {}
-        item.checks.push({id:"canonical",status:!canonicalHref || !item.canonical || !canonicalOrigin || canonicalOrigin!==origin?"warning":"pass",label:"Canonical URL",detail:!canonicalHref?"No canonical link tag found.":!item.canonical || !canonicalOrigin?"Canonical href is invalid.":canonicalOrigin!==origin?`Canonical points to a different origin: ${item.canonical}`:`Canonical URL: ${item.canonical}`});
-        item.checks.push({id:"indexability",status:noindex?"warning":"pass",label:"Indexability directives",detail:noindex?`A noindex directive was found. Meta robots: ${robotsMeta || "none"}; Googlebot: ${googlebotMeta || "none"}; X-Robots-Tag: ${xRobotsTag || "none"}`:"No noindex directive detected in meta robots or X-Robots-Tag."});
-        item.checks.push({id:"image-alt",status:missingAlt>0?"warning":"pass",label:"Image ALT attributes",detail:`${missingAlt} of ${images.length} images have a missing or empty ALT attribute.`});
+        item.checks.push({id:"canonical",status:unverifiedRaw?"warning":!canonicalHref || !item.canonical || !canonicalOrigin || canonicalOrigin!==origin?"warning":"pass",label:unverifiedRaw?"Canonical URL (unverified)":"Canonical URL",detail:unverifiedRaw?"Cannot verify canonical URL from incomplete raw HTML.":!canonicalHref?"No canonical link tag found.":!item.canonical || !canonicalOrigin?"Canonical href is invalid.":canonicalOrigin!==origin?`Canonical points to a different origin: ${item.canonical}`:`Canonical URL: ${item.canonical}`,classification:unverifiedRaw?"unverified":"confirmed"});
+        item.checks.push({id:"indexability",status:unverifiedRaw?"warning":noindex?"warning":"pass",label:unverifiedRaw?"Indexability directives (unverified)":"Indexability directives",detail:unverifiedRaw?"Cannot confirm page-level robots directives from incomplete raw HTML.":noindex?`A noindex directive was found. Meta robots: ${robotsMeta || "none"}; Googlebot: ${googlebotMeta || "none"}; X-Robots-Tag: ${xRobotsTag || "none"}`:"No noindex directive detected in meta robots or X-Robots-Tag.",classification:unverifiedRaw?"unverified":"confirmed"});
+        item.checks.push({id:"image-alt",status:unverifiedRaw?"warning":missingAlt>0?"warning":"pass",label:unverifiedRaw?"Image ALT attributes (unverified)":"Image ALT attributes",detail:unverifiedRaw?"Cannot assess image ALT attributes from incomplete raw HTML.":`${missingAlt} of ${images.length} images have a missing or empty ALT attribute.`,classification:unverifiedRaw?"unverified":"confirmed"});
         item.checks.push({id:"https",status:finalUrl.protocol==="https:"?"pass":"warning",label:"HTTPS",detail:finalUrl.protocol==="https:"?"Page uses HTTPS.":"Page uses HTTP."});
         pages.push(item);
         for (const link of links) {
@@ -244,52 +384,14 @@ export const onRequestPost = async ({request}: PagesContext) => {
         }
       } catch (e) {
         const message = e instanceof Error ? e.message : "Could not fetch this page.";
+        if (message === "CRAWL_REQUEST_BUDGET_REACHED") {
+          budgetReached = true;
+          visited.delete(currentString);
+          break;
+        }
         const temporary = message.startsWith("Temporary fetch failure");
         pages.push({url:currentString,finalUrl:currentString,status:0,title:"",description:"",h1Count:0,internalLinks:0,checks:[{id:temporary ? "fetch-transient" : "fetch",status:temporary ? "warning" : "error",label:temporary ? "Temporary fetch failure" : "Page fetch",detail:message,classification:temporary ? "temporary" : "fetch-error"}]});
         if (!temporary) brokenLinks.push({url:currentString,status:0});
-      }
-    }
-    const robotsUrl = new URL("/robots.txt", start);
-    let robotsText = "";
-    let robotsStatus = 0;
-    try {
-      const {response,text} = await getAuditResource(robotsUrl, origin);
-      robotsStatus = response.status;
-      if (response.ok) robotsText = text.slice(0, 250_000);
-    } catch {}
-    const sitemapCandidates = new Set<string>([new URL("/sitemap.xml", start).toString()]);
-    for (const match of robotsText.matchAll(/^\s*Sitemap:\s*(\S+)/gim)) {
-      try {
-        const sitemap = validateUrl(new URL(match[1], start).toString());
-        if (sitemap.origin === origin) sitemapCandidates.add(sitemap.toString());
-      } catch {}
-    }
-    const sitemapEntries:string[] = [];
-    const sitemapSeen = new Set<string>();
-    const sitemapErrors:string[] = [];
-    const sitemapQueue = [...sitemapCandidates];
-    while (sitemapQueue.length && sitemapSeen.size < 4 && sitemapEntries.length < MAX_SITEMAP_URLS) {
-      const sitemapUrl = sitemapQueue.shift()!;
-      if (sitemapSeen.has(sitemapUrl)) continue;
-      sitemapSeen.add(sitemapUrl);
-      try {
-        const {response,text} = await getAuditResource(validateUrl(sitemapUrl), origin);
-        if (!response.ok) { sitemapErrors.push(`${sitemapUrl} returned HTTP ${response.status}`); continue; }
-        const xml = text;
-        const locs = [...xml.matchAll(/<loc>\s*([\s\S]*?)\s*<\/loc>/gi)].map((m:any)=>decode(m[1].trim()));
-        const isIndex = /<sitemapindex\b/i.test(xml);
-        for (const loc of locs) {
-          try {
-            const parsed = validateUrl(new URL(loc, sitemapUrl).toString());
-            if (parsed.origin !== origin) continue;
-            parsed.hash = ""; parsed.search = "";
-            if (parsed.pathname.length > 1 && parsed.pathname.endsWith("/")) parsed.pathname = parsed.pathname.slice(0,-1);
-            if (isIndex) { if (!sitemapSeen.has(parsed.toString()) && sitemapQueue.length < 4) sitemapQueue.push(parsed.toString()); }
-            else if (sitemapEntries.length < MAX_SITEMAP_URLS) sitemapEntries.push(parsed.toString());
-          } catch {}
-        }
-      } catch (error) {
-        sitemapErrors.push(`${sitemapUrl}: ${error instanceof Error ? error.message : "fetch failed"}`);
       }
     }
     const crawledUrlSet = new Set(pages.map((page:any)=>page.url));
@@ -318,7 +420,8 @@ export const onRequestPost = async ({request}: PagesContext) => {
     const sitemapNotCrawled = [...sitemapSet].filter(url=>!crawledSet.has(url)).slice(0,100).map(url=>({url}));
     const indexability = {
       robotsTxt:{url:robotsUrl.toString(),status:robotsStatus,found:robotsStatus>=200 && robotsStatus<300,sitemapDirectives:sitemapCandidates.size-1},
-      sitemap:{found:sitemapEntries.length>0,urlCount:sitemapEntries.length,filesChecked:sitemapSeen.size,errors:sitemapErrors},
+      sitemap:{found:sitemapEntries.length>0,urlCount:sitemapEntries.length,filesChecked:sitemapSeen.size,errors:sitemapErrors,diagnostics:sitemapDiagnostics},
+      diagnostics:homepageDiagnostics,
       crawledPagesMissingFromSitemap:missingFromSitemap,
       sitemapUrlsNotCrawled:sitemapNotCrawled,
       pagesWithNoindex:pages.filter((page:any)=>page.robots?.noindex).map((page:any)=>({url:page.url,robots:page.robots})),
@@ -373,6 +476,27 @@ export const onRequestPost = async ({request}: PagesContext) => {
       topLinkedPages:pages.map((page:any)=>({url:page.url,title:page.title || page.url,inbound:page.inboundInternalLinks || 0})).filter((page:any)=>page.inbound>0).sort((a:any,b:any)=>b.inbound-a.inbound).slice(0,5)
     };
     const allChecks = pages.flatMap(p=>p.checks || []);
+    const homepageQuality = homepageDiagnostics.homepage;
+    const crawlQualityWarnings:string[] = [];
+    if (!homepageQuality || homepageQuality.status < 200 || homepageQuality.status >= 300) crawlQualityWarnings.push("Homepage did not return a successful response.");
+    if (homepageQuality && !/text\/html|application\/xhtml\+xml/i.test(homepageQuality.contentType || "")) crawlQualityWarnings.push("Homepage response was not HTML.");
+    if (homepageQuality?.challengeDetected) crawlQualityWarnings.push("Bot challenge detected, results unverified. Page-level SEO checks were skipped.");
+    else if (homepageQuality?.rawHtmlIncomplete) crawlQualityWarnings.push("Crawl blocked or incomplete. Page-level SEO checks were skipped because the raw HTML response was insufficient.");
+    if (homepageQuality && homepageQuality.htmlCharacters < 500) crawlQualityWarnings.push("Homepage HTML response is unusually small.");
+    if (homepageQuality?.likelyJavaScriptShell) crawlQualityWarnings.push("Homepage raw HTML is incomplete. Page-level SEO findings are unverified, not confirmed errors.");
+    if (homepageQuality && homepageQuality.htmlCharacters < 1500 && !homepageQuality.titleFound && homepageQuality.h1Count === 0) crawlQualityWarnings.push("The fetched homepage has no detectable title or H1 in raw HTML. Confirm the public, logged-out source before treating missing metadata as a verified SEO defect.");
+    if (homepageQuality && homepageQuality.anchorTags > 0 && homepageQuality.extractedInternalLinks === 0) crawlQualityWarnings.push("HTML contains anchor tags but no same-origin links were extracted.");
+    if (homepageQuality && homepageQuality.extractedInternalLinks === 0 && sitemapEntries.length === 0) crawlQualityWarnings.push("No internal links or sitemap URLs were discovered; site coverage cannot be confirmed.");
+    if (pages.length === 1 && discovered === 0 && (homepageQuality?.extractedInternalLinks || 0) === 0 && sitemapEntries.length === 0) crawlQualityWarnings.push("Only the homepage was crawled. Treat page-level SEO findings as provisional.");
+    const crawlQuality = {
+      reliable: crawlQualityWarnings.length === 0,
+      status: crawlQualityWarnings.length === 0 ? "reliable" : "needs-review",
+      warnings: [...new Set(crawlQualityWarnings)],
+      homepage: homepageQuality || null,
+      pagesDiscovered: discovered + 1,
+      pagesCrawled: pages.length,
+      sitemapUrls: sitemapEntries.length
+    };
     const summary = {
       pagesCrawled:pages.length,
       pagesDiscovered:discovered + 1,
@@ -382,7 +506,8 @@ export const onRequestPost = async ({request}: PagesContext) => {
       brokenPages:brokenLinks.length,
       totalChecks:allChecks.length
     };
-    return Response.json({url:origin,scannedAt:new Date().toISOString(),limit,summary,pages,brokenLinks,linkAnalysis,indexability,hasMore:queue.length>0,note:"Crawls same-origin HTML links only. Maximum 50 pages per run. This is a technical audit, not a ranking prediction."},{headers:{"Cache-Control":"no-store"}});
+    const hasMore = queue.length > 0 || budgetReached;
+    return Response.json({url:origin,scannedAt:new Date().toISOString(),limit,summary,pages,brokenLinks,linkAnalysis,indexability,crawlQuality,hasMore,budgetReached,requestBudget:{used:requestBudget.used,limit:requestBudget.limit},note:"Crawls the public website from its homepage, same-origin HTML links and sitemap URLs discovered in robots.txt or the default sitemap. Each run is capped by both the 50-page limit and a safe outbound-request budget to avoid Cloudflare Worker subrequest failures. If the request budget is reached, the crawl stops safely and reports whether undiscovered work remained; a later run starts a fresh crawl. This is a technical audit, not a ranking prediction."},{headers:{"Cache-Control":"no-store"}});
   } catch(e) {
     return Response.json({error:e instanceof Error?e.message:"Crawler failed."},{status:400});
   }

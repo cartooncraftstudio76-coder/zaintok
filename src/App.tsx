@@ -76,8 +76,8 @@ function buildDiagnosis(result:any) {
     const affected = entry.pages.length;
     const ratio = Math.round((affected / totalPages) * 100);
     const errors = entry.pages.filter((p:any) => p.check.status === "error").length;
-    const confidence = errors > 0 || ["duplicate-title","duplicate-description","http","fetch","https","broken-internal"].includes(entry.id)
-      ? "High" : affected >= 3 ? "Medium" : "Medium";
+    const confidence = result?.crawlQuality?.reliable === false ? "Low — provisional" : errors > 0 || ["duplicate-title","duplicate-description","http","fetch","https","broken-internal"].includes(entry.id)
+      ? "High" : "Medium";
     const evidence = entry.pages.slice(0,3).map((finding:any) => {
       const p = finding.page;
       if (entry.id === "title" || entry.id === "title-length") return p.title ? `Title length: ${p.title.length} characters` : "Title element is missing";
@@ -89,7 +89,7 @@ function buildDiagnosis(result:any) {
       if (entry.id === "http" || entry.id === "fetch" || entry.id === "broken-internal") return `HTTP status: ${p.status || "Fetch failed"}`;
       return finding.check.detail || entry.label;
     });
-    return {...entry,affected,ratio,confidence,evidence,dependency:dependencyMap[entry.id] || "Review this issue alongside related page and URL signals.",scope:ratio >= 50 ? "Site-wide pattern" : affected > 1 ? "Multi-page pattern" : "Page-specific issue"};
+    return {...entry,affected,ratio,confidence,evidence,dependency:dependencyMap[entry.id] || "Review this issue alongside related page and URL signals.",scope:result?.crawlQuality?.reliable === false ? "Unverified — incomplete crawl" : ratio >= 50 ? "Site-wide pattern" : affected > 1 ? "Multi-page pattern" : "Page-specific issue"};
   }).sort((a:any,b:any)=>rank[a.priority]-rank[b.priority] || b.ratio-a.ratio || b.pages.length-a.pages.length);
 }
 
@@ -176,6 +176,21 @@ export default function App() {
   const [integrationKey, setIntegrationKey] = useState('')
   const [integrationTesting, setIntegrationTesting] = useState('')
   const [integrationResult, setIntegrationResult] = useState<Record<string, any>>({})
+  const [agentDashboard, setAgentDashboard] = useState<any>(null)
+  const [agentDashboardLoading, setAgentDashboardLoading] = useState(false)
+  async function loadAgentDashboard() {
+    if (!integrationKey.trim()) { setNotice('Enter INTEGRATION_ADMIN_KEY first.'); return }
+    setAgentDashboardLoading(true)
+    try {
+      const response = await fetch('/api/wordpress/agent/dashboard', { headers: { 'X-Zaintok-Admin-Key': integrationKey }, cache: 'no-store' })
+      const data = await response.json()
+      if (!response.ok || data.ok !== true) throw new Error(data.error || 'Status request failed.')
+      setAgentDashboard(data)
+      setNotice('WordPress status refreshed.')
+    } catch (error) { setAgentDashboard(null); setNotice(error instanceof Error ? error.message : 'Status request failed.') }
+    finally { setAgentDashboardLoading(false) }
+  }
+
   const [repairPlatform, setRepairPlatform] = useState('cloudflare-pages')
   const [repairFilePath, setRepairFilePath] = useState('index.html')
   const [selectedRepairUrl, setSelectedRepairUrl] = useState('')
@@ -184,6 +199,46 @@ export default function App() {
   const [repairPreview, setRepairPreview] = useState<any>(null)
   const [repairBackupId, setRepairBackupId] = useState('')
   const [repairBusy, setRepairBusy] = useState(false)
+  const [repairJobId, setRepairJobId] = useState('')
+  async function refreshRepairJob() {
+    if (!repairJobId || !integrationKey.trim()) return
+    setRepairBusy(true)
+    try {
+      const response = await fetch('/api/wordpress/agent/dashboard?job_id=' + encodeURIComponent(repairJobId), { headers: { 'X-Zaintok-Admin-Key': integrationKey }, cache: 'no-store' })
+      const data = await response.json()
+      if (!response.ok || data.ok !== true) {
+        // Preserve diagnostic payloads (including completed-but-invalid previews)
+        // so the operator can see exactly what the WordPress agent returned.
+        setRepairPreview({
+          ...data,
+          job_id: data.job_id || repairJobId,
+          status: data.status || 'error',
+          diagnostic: true
+        })
+        setNotice(data.error || data.result?.message || `Could not read repair job (HTTP ${response.status}).`)
+        return
+      }
+      if (data.status === 'queued' || data.status === 'claimed') {
+        setNotice(data.status === 'queued' ? 'Job queued. In WordPress Settings → Zaintok Connection, press Sync now, then check this job again.' : 'WordPress agent is processing this job. Check again shortly.')
+        return
+      }
+      if (data.status === 'failed' || !data.result?.ok) {
+        setNotice(data.result?.message || 'WordPress repair job failed. No success was reported.')
+        setRepairPreview({ job_id: data.job_id, status: data.status, error: data.result?.message || 'Job failed.' })
+        return
+      }
+      const result = data.result
+      const completed = { ...result, platform: 'wordpress', url: selectedRepairUrl, job_id: data.job_id, status: data.status, approval_token: data.approval_token || undefined }
+      setRepairPreview(completed)
+      if (result.backup_id) setRepairBackupId(result.backup_id)
+      if (result.rolled_back) setRepairBackupId('')
+      setNotice(data.action === 'preview' ? 'Read-only preview received from WordPress. No content was changed.' : data.action === 'rollback-preview' ? 'Rollback preview received and checked for conflicting edits.' : data.action === 'rollback' ? 'Rollback completed and read-back verified.' : 'Repair completed and read-back verified.')
+      setRepairJobId('')
+      loadAgentDashboard()
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : 'Could not read repair job.')
+    } finally { setRepairBusy(false) }
+  }
   async function runRepair(action: 'preview' | 'apply' | 'rollback-preview' | 'rollback') {
     if ((action === 'apply' || action === 'rollback') && !repairPreview?.approval_token) {
       setNotice('Prepare a fresh preview before applying this repair.');
@@ -193,7 +248,7 @@ export default function App() {
       setNotice('Enter the private integration test key before preparing a repair.')
       return
     }
-    if (action !== 'rollback' && (!repairTitle.trim() || !repairDescription.trim())) {
+    if (action !== 'rollback' && action !== 'rollback-preview' && (!repairTitle.trim() || !repairDescription.trim())) {
       setNotice('Enter both the proposed SEO title and meta description.')
       return
     }
@@ -217,6 +272,12 @@ export default function App() {
       })
       const data = await response.json()
       if (!response.ok) throw new Error(data.error || `Repair request failed (HTTP ${response.status}).`)
+      if (repairPlatform === 'wordpress' && data.queued && data.job_id) {
+        setRepairJobId(data.job_id)
+        setRepairPreview({ queued: true, job_id: data.job_id, status: data.status, platform: 'wordpress' })
+        setNotice('Job queued securely. Use WordPress Settings → Zaintok Connection → Sync now, then check the result here.')
+        return
+      }
       setRepairPreview(data)
       if (data.backup_id) setRepairBackupId(data.backup_id)
       if (action === 'rollback' && data.rolled_back) setRepairBackupId('')
@@ -280,6 +341,26 @@ export default function App() {
       try { data = JSON.parse(raw) } catch { data = { error: raw.slice(0, 300) || 'The crawl API returned an empty response.' } }
       if (!response.ok) throw new Error(data.error || `Crawl API returned HTTP ${response.status}.`)
       if (!data || !Array.isArray(data.pages)) throw new Error(data.error || `Crawl API returned an unexpected response (HTTP ${response.status}).`)
+      // Normalize diagnostics from both current and legacy crawl API response shapes.
+      const diagnostics = data.indexability?.diagnostics || data.diagnostics || null
+      const homepage = diagnostics?.homepage || null
+      const qualityWarnings: string[] = []
+      if (homepage && (homepage.status < 200 || homepage.status >= 300)) qualityWarnings.push('Homepage did not return a successful response.')
+      if (homepage && !/text\/html|application\/xhtml\+xml/i.test(homepage.contentType || '')) qualityWarnings.push('Homepage response was not HTML.')
+      if (homepage?.htmlLooksLikeChallenge) qualityWarnings.push('Homepage response resembles a security challenge or access-denied page.')
+      if (homepage && homepage.htmlCharacters < 500) qualityWarnings.push('Homepage HTML response is unusually small.')
+      if (homepage && homepage.anchorTags > 0 && homepage.extractedInternalLinks === 0) qualityWarnings.push('HTML contains anchor tags but no same-origin links were extracted.')
+      const sitemapCount = data.indexability?.sitemap?.urlCount ?? data.sitemap?.urlCount ?? 0
+      const linkCount = data.linkAnalysis?.totalInternalLinks ?? 0
+      if ((data.pages?.length || 0) <= 1 && linkCount === 0 && sitemapCount === 0) qualityWarnings.push('Only the homepage was crawled; site coverage is unverified.')
+      const crawlQuality = data.crawlQuality || {
+        reliable: qualityWarnings.length === 0 && (data.pages?.length || 0) > 1,
+        status: qualityWarnings.length === 0 && (data.pages?.length || 0) > 1 ? 'reliable' : 'needs-review',
+        warnings: qualityWarnings.length ? qualityWarnings : ['Crawler did not return enough coverage evidence to verify the crawl.'],
+        homepage
+      }
+      data.indexability = data.indexability ? { ...data.indexability, diagnostics } : { diagnostics, sitemap: { urlCount: sitemapCount, diagnostics: [] } }
+      data.crawlQuality = crawlQuality
       setCrawlResult(data)
       setNotice('Full website crawl completed. Review page-level findings below.')
     } catch (error) {
@@ -349,6 +430,7 @@ export default function App() {
             <div><b>{crawlResult.summary?.errors ?? 0}</b><span>Errors</span></div>
           </div>
           <p className="scan-disclaimer">{crawlResult.note} {crawlResult.hasMore ? 'The page limit was reached with more URLs remaining; run another crawl to continue.' : ''}</p>
+          {crawlResult.crawlQuality?.reliable === false && <section className="panel" style={{marginTop:12,borderColor:"#e9bd72",background:"#fffaf0"}}><div className="panel-heading"><div><div className="eyebrow">CRAWL QUALITY · NEEDS REVIEW</div><h3>Page findings are provisional</h3><p>The crawler could not confirm sufficient site coverage. Do not treat missing title, description, headings, links or sitemap findings as verified issues yet.</p></div><span className="priority priority-medium">Unverified</span></div><ul>{(crawlResult.crawlQuality.warnings || []).map((warning:string,i:number)=><li key={i}>{warning}</li>)}</ul>{crawlResult.crawlQuality.homepage && <p className="scan-disclaimer">Homepage response: HTTP {crawlResult.crawlQuality.homepage.status || "unknown"} · {crawlResult.crawlQuality.homepage.contentType || "unknown content type"} · {crawlResult.crawlQuality.homepage.htmlCharacters || 0} HTML characters · {crawlResult.crawlQuality.homepage.anchorTags || 0} anchor tags · {crawlResult.crawlQuality.homepage.extractedInternalLinks || 0} internal links extracted.</p>}</section>}
           {analysisOpen && <section className="diagnosis-panel"><div className="cluster-intelligence"><div className="cluster-intelligence-head"><div><div className="eyebrow"><Sparkles size={14}/> ROOT CAUSE INTELLIGENCE 2.0</div><h3>Repeated problems, separated from shared causes</h3><p>Exact duplicate content is grouped as a confirmed duplicate. Repeated audit rules are shown separately as patterns, not assumed to share one technical cause.</p></div><span className="diagnosis-count">{buildRootCauseClusters(crawlResult).duplicateGroups.length} confirmed groups</span></div><div className="cluster-stats"><div><b>{buildRootCauseClusters(crawlResult).duplicateGroups.length}</b><span>Duplicate groups</span></div><div><b>{buildRootCauseClusters(crawlResult).duplicateGroups.reduce((n:number,g:any)=>n+g.count,0)}</b><span>Pages in duplicate groups</span></div><div><b>{buildRootCauseClusters(crawlResult).recurringPatterns.length}</b><span>Recurring patterns</span></div></div><FixDependencyMap findings={buildDiagnosis(crawlResult)} />{buildRootCauseClusters(crawlResult).duplicateGroups.length>0 && <div className="cluster-section"><h4>Confirmed duplicate groups</h4>{buildRootCauseClusters(crawlResult).duplicateGroups.map((g:any)=><article className="cluster-card" key={g.id}><div className="cluster-card-head"><b>{g.label}</b><span className="cluster-confirmed">Exact match · High confidence</span><span className="affected-count">{g.count} pages</span></div><p className="cluster-cause">{g.cause}</p><div className="cluster-sample">{g.sample}</div><p className="cluster-action"><b>Suggested fix:</b> {g.action}</p><details><summary>Show pages in this group</summary><ul>{g.pages.map((p:any)=><li key={p.url}><a href={p.url} target="_blank" rel="noopener noreferrer">{p.url}</a></li>)}</ul></details></article>)}</div>}{buildRootCauseClusters(crawlResult).recurringPatterns.length>0 && <div className="cluster-section"><h4>Recurring audit patterns</h4>{buildRootCauseClusters(crawlResult).recurringPatterns.map((p:any)=><article className="cluster-card pattern-card" key={p.id}><div className="cluster-card-head"><b>{p.label}</b><span className="cluster-pattern">Repeated rule · Review</span><span className="affected-count">{p.uniquePages} pages</span></div><p className="cluster-cause">{p.explanation}</p><p className="cluster-action"><b>Evidence:</b> {p.count} findings across {p.uniquePages} unique pages.</p><details><summary>Show affected pages</summary><ul>{p.pages.map((page:any,i:number)=><li key={page.url+"-"+i}><a href={page.url} target="_blank" rel="noopener noreferrer">{page.url}</a></li>)}</ul></details></article>)}</div>}{buildRootCauseClusters(crawlResult).duplicateGroups.length===0 && buildRootCauseClusters(crawlResult).recurringPatterns.length===0 && <div className="diagnosis-empty">No multi-page duplicate groups or recurring patterns detected.</div>}<p className="cluster-footnote">Duplicate groups use exact normalized title/description text. Recurring patterns group repeated checks only; they do not prove a common template, plugin or configuration cause.</p></div><div className="diagnosis-heading"><div><div className="eyebrow"><Sparkles size={14}/> RULE-BASED ROOT CAUSE ANALYSIS</div><h3>What is causing these warnings?</h3><p>Findings are grouped by issue type so repeated problems can be prioritized.</p></div><span className="diagnosis-count">{buildDiagnosis(crawlResult).length} issue types</span></div>{buildDiagnosis(crawlResult).length === 0 ? <div className="diagnosis-empty"><CheckCircle2 size={20}/>No warnings or errors were found in this crawl.</div> : <div className="diagnosis-list">{buildDiagnosis(crawlResult).map((item:any)=><article className="diagnosis-item" key={item.id}><div className="diagnosis-item-top"><b>{item.label}</b><span className={'priority priority-'+item.priority.toLowerCase()}>{item.priority} priority</span><span className="affected-count">{item.pages.length} page(s)</span></div><div className="diagnosis-grid"><div><small>LIKELY ROOT CAUSE</small><p>{item.cause}</p></div><div><small>RECOMMENDED ACTION</small><p>{item.action}</p></div></div><div className="diagnosis-intelligence"><div><small>CONFIDENCE</small><b className={"confidence-"+item.confidence.toLowerCase()}>{item.confidence}</b></div><div><small>IMPACT SCOPE</small><b>{item.scope}</b></div><div><small>AFFECTED PAGES</small><b>{item.affected} / {crawlResult.summary?.pagesCrawled ?? 0} ({item.ratio}%)</b></div></div><div className="diagnosis-evidence"><b>CRAWL EVIDENCE</b>{item.evidence.map((evidence:string,index:number)=><span key={index}>{evidence}</span>)}</div><div className="diagnosis-dependency"><b>FIX ORDER</b><p>{item.dependency}</p></div><p className="diagnosis-note">{item.note}</p><details><summary>View affected pages</summary><ul>{item.pages.map((finding:any)=><li className="affected-page-row" key={`${finding.url}-${finding.check.id}`}><a href={finding.url} target="_blank" rel="noopener noreferrer">{finding.url}</a><button type="button" onClick={() => setSelectedFinding({page:finding.page,check:finding.check,rule:finding.rule})}>{selectedFinding?.page === finding.url && selectedFinding?.check?.id === finding.check.id ? "Selected" : "View details"}</button></li>)}</ul></details></article>)}</div>}{selectedFinding && <div className="finding-detail-wrap">{<div className="finding-detail" aria-live="polite"><div className="finding-detail-head"><div><div className="eyebrow"><FileSearch size={13}/> PAGE-LEVEL FINDING</div><h4>{selectedFinding.check.label}</h4><p>{selectedFinding.page.url}</p></div><button type="button" onClick={() => setSelectedFinding(null)}>Close</button></div><div className="finding-page-snapshot"><h5>THIS PAGE’S DATA</h5><div><small>PAGE TITLE</small><p>{selectedFinding.page.title || 'No title found'}</p></div><div><small>META DESCRIPTION</small><p>{selectedFinding.page.description || 'No meta description found'}</p></div><div><small>H1 / H2 HEADINGS</small><p>{selectedFinding.page.h1Count ?? 0} H1 · {selectedFinding.page.h2Count ?? 0} H2</p></div><div><small>HTTP STATUS</small><p>{selectedFinding.page.status || 'Fetch error'}</p></div></div>{(selectedFinding.check.id === 'duplicate-description' || selectedFinding.check.id === 'duplicate-title') && <div className="finding-page-snapshot"><h5>OTHER PAGES WITH THE SAME {selectedFinding.check.id === 'duplicate-description' ? 'META DESCRIPTION' : 'TITLE'}</h5>{crawlResult.pages.filter((p:any) => p.url !== selectedFinding.page.url && (selectedFinding.check.id === 'duplicate-description' ? (p.description || '').trim().toLowerCase() === (selectedFinding.page.description || '').trim().toLowerCase() : (p.title || '').trim().toLowerCase() === (selectedFinding.page.title || '').trim().toLowerCase())).map((p:any)=><p key={p.url}>{p.url}</p>)}</div>}<div className="finding-detail-grid"><div><small>SEVERITY</small><b>{selectedFinding.check.status.toUpperCase()} · {selectedFinding.rule.priority} PRIORITY</b></div><div><small>CRAWLER FINDING</small><p>{selectedFinding.check.detail}</p></div><div><small>LIKELY CAUSE</small><p>{selectedFinding.rule.cause}</p></div><div><small>RECOMMENDED ACTION</small><p>{selectedFinding.rule.action}</p></div></div><p className="finding-detail-note">{selectedFinding.rule.note} Recommendations are guidance only; verify the page and approve any change yourself.</p></div>}</div>}<p className="diagnosis-footnote">This first version uses transparent rule-based analysis. It does not change your website, verify Google ranking impact, or apply fixes automatically. Review every recommendation before making changes.</p></section>}
           {crawlResult.linkAnalysis && <section className="panel" style={{marginTop:18,padding:18}}>
             <div className="panel-heading"><div><h3>Internal link intelligence</h3><p>Links found on crawled pages. Unresolved targets were not confirmed as broken.</p></div><span className="workflow-badge">LINK GRAPH</span></div>
@@ -388,8 +470,43 @@ export default function App() {
             {crawlResult.indexability.canonicalIssues.length>0 && <details style={{marginTop:12}}><summary>Canonical URLs to review ({crawlResult.indexability.canonicalIssues.length})</summary><ul>{crawlResult.indexability.canonicalIssues.map((p:any)=><li key={p.url}><a href={p.url} target="_blank" rel="noopener noreferrer">{p.url}</a> → {p.canonical} · {p.issue}</li>)}</ul></details>}
             {crawlResult.indexability.sitemapUrlsNotCrawled.length>0 && <details style={{marginTop:12}}><summary>Sitemap URLs not crawled ({crawlResult.indexability.sitemapUrlsNotCrawled.length})</summary><ul>{crawlResult.indexability.sitemapUrlsNotCrawled.map((p:any)=><li key={p.url}><a href={p.url} target="_blank" rel="noopener noreferrer">{p.url}</a></li>)}</ul></details>}
             {crawlResult.indexability.sitemap.errors.length>0 && <div className="notice">{crawlResult.indexability.sitemap.errors.join(' · ')}</div>}
+            {crawlResult.indexability.diagnostics && <details style={{marginTop:12}} open>
+              <summary>Crawler diagnostics · investigate missing links and sitemap</summary>
+              <div className="diagnosis-grid" style={{marginTop:12}}>
+                <div><h4>Homepage response</h4>
+                  <p>HTTP {crawlResult.indexability.diagnostics.homepage?.status ?? 'Not captured'}</p>
+                  <p>Content-Type: {crawlResult.indexability.diagnostics.homepage?.contentType || 'Not available'}</p>
+                  <p>HTML characters: {crawlResult.indexability.diagnostics.homepage?.htmlCharacters ?? 0}</p>
+                  <p>Anchor tags found: {crawlResult.indexability.diagnostics.homepage?.anchorTags ?? 0}</p>
+                  <p>Internal links extracted: {crawlResult.indexability.diagnostics.homepage?.extractedInternalLinks ?? 0}</p>
+                  <p>Title detected: {crawlResult.indexability.diagnostics.homepage?.titleFound ? 'Yes' : 'No'}</p>
+                  <p>H1 headings: {crawlResult.indexability.diagnostics.homepage?.h1Count ?? 0}</p>
+                  <p>Possible security/challenge page: {crawlResult.indexability.diagnostics.homepage?.htmlLooksLikeChallenge ? 'Yes — inspect hosting response' : 'Not detected'}</p>
+                </div>
+                <div><h4>Sitemap checks</h4>
+                  <p>robots.txt bytes: {crawlResult.indexability.diagnostics.robotsBytes ?? 0}</p>
+                  <p>Sitemap candidates checked: {crawlResult.indexability.diagnostics.sitemapCandidates?.length ?? 0}</p>
+                  {(crawlResult.indexability.sitemap.diagnostics || []).map((item:any)=><p key={item.url}><a href={item.url} target="_blank" rel="noopener noreferrer">{item.url}</a> · HTTP {item.status || '—'} · {item.bytes} bytes · {item.locCount} URLs {item.error ? '· '+item.error : ''}</p>)}
+                </div>
+              </div>
+            </details>}
             <p className="scan-disclaimer">Sitemap comparison uses same-origin sitemap URLs parsed in this run (up to 1,000 entries). A URL missing from the sitemap is a review item, not automatically an indexing error.</p>
           </section>}
+          <section className="panel" style={{marginTop:18,padding:18,borderColor:"#9bb7e8"}}>
+            <div className="panel-heading"><div><div className="eyebrow">CRAWLER DEBUG DATA</div><h3>Homepage & discovery diagnostics</h3><p>Raw technical evidence from this crawl. Missing values are shown explicitly rather than hidden.</p></div><span className="workflow-badge">{crawlResult.crawlQuality?.status || "unknown"}</span></div>
+            <div className="scan-summary">
+              <div><b>{crawlResult.indexability?.diagnostics?.homepage?.status ?? "—"}</b><span>Homepage HTTP</span></div>
+              <div><b>{crawlResult.indexability?.diagnostics?.homepage?.htmlCharacters ?? "—"}</b><span>HTML characters</span></div>
+              <div><b>{crawlResult.indexability?.diagnostics?.homepage?.anchorTags ?? "—"}</b><span>Anchor tags</span></div>
+              <div><b>{crawlResult.indexability?.diagnostics?.homepage?.extractedInternalLinks ?? "—"}</b><span>Links extracted</span></div>
+            </div>
+            <div className="diagnosis-grid" style={{marginTop:12}}>
+              <div><h4>Homepage response</h4><p>Final URL: {crawlResult.indexability?.diagnostics?.homepage?.finalUrl || "Not returned"}</p><p>Content-Type: {crawlResult.indexability?.diagnostics?.homepage?.contentType || "Not returned"}</p><p>Title detected: {crawlResult.indexability?.diagnostics?.homepage?.titleFound == null ? "Not returned" : crawlResult.indexability.diagnostics.homepage.titleFound ? "Yes" : "No"}</p><p>H1 headings: {crawlResult.indexability?.diagnostics?.homepage?.h1Count ?? "Not returned"}</p><p>Challenge detected: {crawlResult.indexability?.diagnostics?.homepage?.challengeDetected == null ? "Not returned" : crawlResult.indexability.diagnostics.homepage.challengeDetected ? "Yes — bot challenge marker matched" : "No"}</p><p>Raw HTML incomplete: {crawlResult.indexability?.diagnostics?.homepage?.rawHtmlIncomplete ? "Yes" : "No"}</p><p>Fetch profile: {crawlResult.indexability?.diagnostics?.homepage?.fetchProfile || "Not returned"}</p></div>
+              <div><h4>Sitemap discovery</h4><p>robots.txt HTTP: {crawlResult.indexability?.robotsTxt?.status ?? "Not returned"}</p><p>robots.txt bytes: {crawlResult.indexability?.diagnostics?.robotsBytes ?? "Not returned"}</p><p>Sitemap candidates: {crawlResult.indexability?.diagnostics?.sitemapCandidates?.length ?? "Not returned"}</p><p>Sitemap URLs found: {crawlResult.indexability?.sitemap?.urlCount ?? "Not returned"}</p><p>Sitemap fetch details: {JSON.stringify(crawlResult.indexability?.sitemap?.diagnostics || [])}</p></div>
+            </div>
+            <section style={{marginTop:12,padding:14,border:"1px solid #9bb7e8",borderRadius:10}}><h4>Raw response evidence (first 1,000 characters + selected headers)</h4><p>Evidence status: {crawlResult.indexability?.diagnostics?.homepage?.fetchComparison?.primaryRawPreview || crawlResult.indexability?.diagnostics?.homepage?.rawResponsePreview ? "Raw HTML captured" : "Raw HTML not returned by API"}</p><h4>Primary response headers</h4><pre style={{whiteSpace:"pre-wrap",overflowWrap:"anywhere"}}>{JSON.stringify(crawlResult.indexability?.diagnostics?.homepage?.fetchComparison?.primaryHeaders || crawlResult.indexability?.diagnostics?.homepage?.responseHeaders || {},null,2)}</pre><h4>Primary raw response</h4><pre style={{whiteSpace:"pre-wrap",overflowWrap:"anywhere",maxHeight:260,overflow:"auto"}}>{crawlResult.indexability?.diagnostics?.homepage?.fetchComparison?.primaryRawPreview || crawlResult.indexability?.diagnostics?.homepage?.rawResponsePreview || "Not returned"}</pre><h4>Alternate User-Agent comparison</h4><pre style={{whiteSpace:"pre-wrap",overflowWrap:"anywhere"}}>{JSON.stringify({status:crawlResult.indexability?.diagnostics?.homepage?.fetchComparison?.alternateStatus,htmlCharacters:crawlResult.indexability?.diagnostics?.homepage?.fetchComparison?.alternateHtmlCharacters,headers:crawlResult.indexability?.diagnostics?.homepage?.fetchComparison?.alternateHeaders,challengeSignal:crawlResult.indexability?.diagnostics?.homepage?.fetchComparison?.alternateChallengeSignal,selectedProfile:crawlResult.indexability?.diagnostics?.homepage?.fetchComparison?.selectedProfile},null,2)}</pre><h4>Alternate raw response</h4><pre style={{whiteSpace:"pre-wrap",overflowWrap:"anywhere",maxHeight:260,overflow:"auto"}}>{crawlResult.indexability?.diagnostics?.homepage?.fetchComparison?.alternateRawPreview || "Not returned"}</pre></section>
+            {(crawlResult.crawlQuality?.warnings || []).map((warning:string,i:number)=><p key={i} className="notice">{warning}</p>)}
+          </section>
           <div className="crawl-page-list">{crawlResult.pages?.map((page: any) => <details className="crawl-page" key={page.url}>
             <summary><span className={page.status >= 200 && page.status < 400 ? 'crawl-http good' : 'crawl-http bad'}>{page.status || 'ERR'}</span><span className="crawl-page-title">{page.title || page.url}</span><span className="crawl-page-url">{page.url}</span><span className="crawl-page-count">{page.checks?.filter((c: any) => c.status !== 'pass').length || 0} issues</span></summary>
             <div className="crawl-checks">{page.checks?.map((item: any) => <div className="scan-check" key={item.id}><span className={`check-status ${item.status}`}>{item.status === 'pass' ? <CheckCircle2 size={15}/> : item.status === 'error' ? <X size={15}/> : <CircleHelp size={15}/>}</span><div><b>{item.label}</b><p>{item.detail}</p></div><span className={`status-label ${item.status}`}>{item.status}</span></div>)}</div>
@@ -479,6 +596,20 @@ export default function App() {
             {crawlResult.indexability.sitemap.errors.length>0 && <div className="notice">{crawlResult.indexability.sitemap.errors.join(' · ')}</div>}
             <p className="scan-disclaimer">Sitemap comparison uses same-origin sitemap URLs parsed in this run (up to 1,000 entries). A URL missing from the sitemap is a review item, not automatically an indexing error.</p>
           </section>}
+          <section className="panel" style={{marginTop:18,padding:18,borderColor:"#9bb7e8"}}>
+            <div className="panel-heading"><div><div className="eyebrow">CRAWLER DEBUG DATA</div><h3>Homepage & discovery diagnostics</h3><p>Technical evidence from this crawl. Missing values are shown explicitly.</p></div><span className="workflow-badge">{crawlResult.crawlQuality?.status || "unknown"}</span></div>
+            <div className="scan-summary">
+              <div><b>{crawlResult.indexability?.diagnostics?.homepage?.status ?? "—"}</b><span>Homepage HTTP</span></div>
+              <div><b>{crawlResult.indexability?.diagnostics?.homepage?.htmlCharacters ?? "—"}</b><span>HTML characters</span></div>
+              <div><b>{crawlResult.indexability?.diagnostics?.homepage?.anchorTags ?? "—"}</b><span>Anchor tags</span></div>
+              <div><b>{crawlResult.indexability?.diagnostics?.homepage?.extractedInternalLinks ?? "—"}</b><span>Links extracted</span></div>
+            </div>
+            <div className="diagnosis-grid" style={{marginTop:12}}>
+              <div><h4>Homepage response</h4><p>Final URL: {crawlResult.indexability?.diagnostics?.homepage?.finalUrl || "Not returned"}</p><p>Content-Type: {crawlResult.indexability?.diagnostics?.homepage?.contentType || "Not returned"}</p><p>Title detected: {crawlResult.indexability?.diagnostics?.homepage?.titleFound == null ? "Not returned" : crawlResult.indexability.diagnostics.homepage.titleFound ? "Yes" : "No"}</p><p>H1 headings: {crawlResult.indexability?.diagnostics?.homepage?.h1Count ?? "Not returned"}</p><p>Challenge detected: {crawlResult.indexability?.diagnostics?.homepage?.htmlLooksLikeChallenge == null ? "Not returned" : crawlResult.indexability.diagnostics.homepage.htmlLooksLikeChallenge ? "Yes" : "No"}</p></div>
+              <div><h4>Sitemap discovery</h4><p>robots.txt HTTP: {crawlResult.indexability?.robotsTxt?.status ?? "Not returned"}</p><p>robots.txt bytes: {crawlResult.indexability?.diagnostics?.robotsBytes ?? "Not returned"}</p><p>Sitemap candidates: {crawlResult.indexability?.diagnostics?.sitemapCandidates?.length ?? "Not returned"}</p><p>Sitemap URLs found: {crawlResult.indexability?.sitemap?.urlCount ?? "Not returned"}</p></div>
+            </div>
+            {(crawlResult.crawlQuality?.warnings || []).map((warning:string,i:number)=><p key={i} className="notice">{warning}</p>)}
+          </section>
           <div className="crawl-page-list">{crawlResult.pages?.map((page: any) => <details className="crawl-page" key={page.url}>
                     <summary><span className={page.status >= 200 && page.status < 400 ? 'crawl-http good' : 'crawl-http bad'}>{page.status || 'ERR'}</span><span className="crawl-page-title">{page.title || page.url}</span><span className="crawl-page-url">{page.url}</span><span className="crawl-page-count">{page.checks?.filter((c: any) => c.status !== 'pass').length || 0} issues</span></summary>
                     <div className="crawl-checks">{page.checks?.map((item: any) => <div className="scan-check" key={item.id}><span className={`check-status ${item.status}`}>{item.status === 'pass' ? <CheckCircle2 size={15}/> : item.status === 'error' ? <X size={15}/> : <CircleHelp size={15}/>}</span><div><b>{item.label}</b><p>{item.detail}</p></div><span className={`status-label ${item.status}`}>{item.status}</span></div>)}</div>
@@ -486,42 +617,23 @@ export default function App() {
                   {crawlResult.brokenLinks?.length > 0 && <div className="crawl-broken"><b>Pages with fetch errors / broken responses</b>{crawlResult.brokenLinks.map((item: any) => <p key={item.url}>{item.status || 'Error'} · {item.url}</p>)}</div>}
                 </section>}
         {!crawlResult && <section className="panel"><b>No crawl report yet</b><p>Start a full website crawl to see crawled pages, warnings, errors and root-cause analysis here.</p></section>}
-      </div> : active === 'Website Integrations' ? <div className="content repair-view">
-        <div className="welcome-row"><div><div className="eyebrow"><Globe2 size={14}/> SECURE PLATFORM CONNECTIONS</div><h1>Website Integrations</h1><p className="subhead">Connect WordPress and Cloudflare + GitHub to prepare controlled repairs.</p></div><span className="workflow-badge">INTEGRATIONS 1.0</span></div>
-        <section className="repair-banner"><div className="repair-banner-icon"><ShieldCheck size={22}/></div><div><b>Credentials stay server-side</b><p>Never paste passwords or API tokens into chat or website URLs. Add them as encrypted Cloudflare Pages environment secrets.</p></div></section>
-        <section className="panel" style={{marginBottom:18,padding:18}}>
-          <div className="repair-toolbar"><div><h3>Private connection test access</h3><p>For a single-owner test workspace only. This key is checked server-side and is not saved by Zaintok.</p></div><span className="workflow-badge">READ-ONLY</span></div>
-          <input type="password" value={integrationKey} onChange={e=>setIntegrationKey(e.target.value)} placeholder="Enter INTEGRATION_ADMIN_KEY" autoComplete="off" style={{width:'100%',maxWidth:460,marginTop:10}} />
-          <p className="muted-label" style={{marginTop:8}}>First add INTEGRATION_ADMIN_KEY as an encrypted Cloudflare Pages secret. Never use this single-key mode for public multi-user accounts.</p>
-          {Object.entries(integrationResult).filter(([, value]) => value).map(([platform, value]: [string, any]) => <div key={platform} role="status" style={{marginTop:12,padding:12,borderRadius:10,border:'1px solid var(--border, #dbe3ef)',background:value.ok?'#effaf4':'#fff7ed',color:'#172033'}}>
-            <b>{platform.toUpperCase()} test · {value.ok ? 'Connected' : 'Needs attention'}</b>
-            <p style={{margin:'5px 0 0'}}>{value.message || value.error || 'The test returned no details.'}</p>
-            {value.httpStatus && <small>HTTP {value.httpStatus}</small>}
-          </div>)}
-        </section>
-        <div className="repair-summary-grid">
-          <div><small>WORDPRESS</small><b>Connector setup</b><p>Application Password + site URL</p></div>
-          <div><small>CLOUDFLARE PAGES</small><b>Connector setup</b><p>Account ID + API token</p></div>
-          <div><small>GITHUB</small><b>Connector setup</b><p>Fine-grained repository token</p></div>
-          <div><small>REPAIR SAFETY</small><b>Approval required</b><p>No silent publishing</p></div>
-        </div>
-        <div className="repair-list">
-          <article className="repair-card"><div className="repair-card-top"><div><span className="repair-category approval">WORDPRESS</span><h4>WordPress site connection</h4></div><span className="priority priority-medium">Not connected</span></div>
-            <p>Use a dedicated WordPress user with only the permissions needed for approved SEO updates. Generate an Application Password from that user's profile.</p>
-            <div className="repair-action"><small>CLOUDFLARE PAGES ENVIRONMENT SECRETS</small><p><code>WP_SITE_URL</code> · <code>WP_USERNAME</code> · <code>WP_APP_PASSWORD</code></p><small>For multiple sites, credentials must be stored per authenticated workspace; global single-site secrets are only suitable for a private test environment.</small></div>
-            <div className="repair-card-footer"><span>{integrationResult.wordpress?.message || 'Read-only credential check; no changes are made.'}</span><div style={{display:'flex',gap:8,flexWrap:'wrap'}}><button disabled={integrationTesting==='wordpress'} onClick={()=>testIntegration('wordpress')}>{integrationTesting==='wordpress'?'Testing…':'Test WordPress'}</button><button onClick={()=>setNotice('WordPress setup: create a dedicated user, generate an Application Password, then add WP_SITE_URL, WP_USERNAME and WP_APP_PASSWORD as encrypted Cloudflare Pages secrets. Never paste credentials here.')}>Show setup steps</button></div></div>
-          </article>
-          <article className="repair-card"><div className="repair-card-top"><div><span className="repair-category approval">CLOUDFLARE + GITHUB</span><h4>Static website connection</h4></div><span className="priority priority-medium">Not connected</span></div>
-            <p>Repairs should be committed to a separate branch first, built and previewed, then merged only after approval. Rollback uses a prior verified commit.</p>
-            <div className="repair-action"><small>REQUIRED SERVER-SIDE SECRETS</small><p><code>GITHUB_TOKEN</code> · <code>GITHUB_OWNER</code> · <code>GITHUB_REPO</code> · <code>CF_ACCOUNT_ID</code> · <code>CF_API_TOKEN</code></p><small>Use least-privilege access limited to the target repository and required Pages operations.</small></div>
-            <div className="repair-card-footer"><span>{integrationResult.github?.message || integrationResult.cloudflare?.message || 'Read-only access checks; no branch, commit or deployment is created.'}</span><div style={{display:'flex',gap:8,flexWrap:'wrap'}}><button disabled={integrationTesting==='github'} onClick={()=>testIntegration('github')}>{integrationTesting==='github'?'Testing…':'Test GitHub'}</button><button disabled={integrationTesting==='cloudflare'} onClick={()=>testIntegration('cloudflare')}>{integrationTesting==='cloudflare'?'Testing…':'Test Cloudflare'}</button><button onClick={()=>setNotice('GitHub setup: create a fine-grained token restricted to the target repository. Cloudflare token should be limited to the target account and Pages project. Add GITHUB_TOKEN, GITHUB_OWNER, GITHUB_REPO, CF_ACCOUNT_ID and CF_API_TOKEN as encrypted Cloudflare Pages secrets.')}>Show setup steps</button></div></div>
-          </article>
-        </div>
-        {notice && <div className="notice">{notice}</div>}
-        <section className="repair-safety-note"><LockKeyhole size={17}/><div><b>Connection status & safety</b><p>Connection tests only verify read access. WordPress user identity, GitHub repository metadata and Cloudflare Pages project access may be displayed; no website content, branch, commit or deployment is changed. Write access remains disabled until authenticated per-workspace credential storage, backups, approval records, audit logs, preview diffs, verification and rollback are implemented and tested.</p></div></section>
-      </div> : active === 'AI Repair Center' ? <div className="content repair-view">
+      </div> : active === 'Website Integrations' ?  <div className="content repair-view">
+  <div className="welcome-row"><div><div className="eyebrow"><Globe2 size={14}/> SECURE PLATFORM CONNECTIONS</div><h1>Website Integrations</h1><p className="subhead">Monitor authenticated WordPress agents and controlled repair queues.</p></div><span className="workflow-badge">AGENT STATUS 1.1</span></div>
+  <section className="repair-banner"><div className="repair-banner-icon"><ShieldCheck size={22}/></div><div><b>Outbound connection architecture</b><p>WordPress sends signed heartbeats to Zaintok and polls only for approved repair jobs.</p></div></section>
+  <section className="panel" style={{marginBottom:18,padding:18}}><div className="repair-toolbar"><div><h3>Private workspace access</h3><p>Enter the existing INTEGRATION_ADMIN_KEY. It is sent only in the request header.</p></div><span className="workflow-badge">PRIVATE</span></div><div style={{display:"flex",gap:10,flexWrap:"wrap",alignItems:"center",marginTop:12}}><input type="password" value={integrationKey} onChange={e=>{setIntegrationKey(e.target.value);setAgentDashboard(null)}} placeholder="INTEGRATION_ADMIN_KEY" autoComplete="off" style={{width:"100%",maxWidth:420}}/><button disabled={agentDashboardLoading} onClick={loadAgentDashboard}>{agentDashboardLoading?"Loading…":"Refresh WordPress status"}</button></div></section>
+  <section className="panel" style={{marginBottom:18,padding:18}}><div className="repair-toolbar"><div><h3>WordPress agent heartbeat</h3><p>Last signed status reported by the WordPress plugin.</p></div><span className={agentDashboard?.connection==="online"?"priority priority-low":"priority priority-medium"}>{agentDashboard?.connection==="online"?"Online":agentDashboard?.connection==="stale"?"Stale":"Waiting for heartbeat"}</span></div>
+   {agentDashboard?.heartbeat ? <div className="repair-summary-grid" style={{marginTop:16}}><div><small>PLUGIN VERSION</small><b>{agentDashboard.heartbeat.version || "Unknown"}</b><p>{agentDashboard.heartbeat.plugin}</p></div><div><small>WORDPRESS</small><b>{agentDashboard.heartbeat.wordpress || "Unknown"}</b><p>PHP {agentDashboard.heartbeat.php || "Unknown"}</p></div><div><small>SEO PLUGIN</small><b>{agentDashboard.heartbeat.seo_plugin || "Unknown"}</b><p>Reported by plugin</p></div><div><small>LAST RECEIVED</small><b>{agentDashboard.heartbeat.received_at ? new Date(agentDashboard.heartbeat.received_at).toLocaleString() : "Unknown"}</b><p>15-minute online window</p></div></div> : <p style={{marginTop:12}}>No heartbeat received yet. Configure the plugin outbound endpoint and matching signing secret, then use WordPress Settings → Zaintok Connection → Sync now.</p>}
+  </section>
+  <section className="panel" style={{marginBottom:18,padding:18}}><h3>Repair queue</h3><p className="subhead">Queue counts from the authenticated WordPress agent.</p><div className="repair-summary-grid" style={{marginTop:14}}><div><small>PENDING</small><b>{agentDashboard?.counts?.queued ?? "—"}</b><p>Approved jobs waiting</p></div><div><small>PROCESSING</small><b>{agentDashboard?.counts?.claimed ?? "—"}</b><p>Claimed by plugin</p></div><div><small>COMPLETED</small><b>{agentDashboard?.counts?.completed ?? "—"}</b><p>Reported completed</p></div><div><small>FAILED</small><b>{agentDashboard?.counts?.failed ?? "—"}</b><p>Needs review</p></div></div></section>
+  <section className="repair-safety-note"><LockKeyhole size={17}/><div><b>Connection safety</b><p>A missing or stale heartbeat means the plugin has not recently reported in; it does not prove the website is offline. Repairs remain approval-gated. Never share signing secrets or private admin keys.</p></div></section>
+  {notice && <div className="notice">{notice}</div>}
+ </div> : active === 'AI Repair Center' ? <div className="content repair-view">
         <div className="welcome-row"><div><div className="eyebrow"><WandSparkles size={14}/> CONTROLLED WEBSITE REPAIRS</div><h1>AI Repair Center</h1><p className="subhead">Turn crawl findings into reviewed, traceable repair proposals.</p></div><span className="workflow-badge">REPAIR CENTER 1.0</span></div>
         <section className="repair-banner"><div className="repair-banner-icon"><ShieldCheck size={22}/></div><div><b>Safe-by-design repair workflow</b><p>Review each proposal, approve only what you want, then connect a supported website integration to apply and verify changes.</p></div></section>
+        <section className="panel" style={{marginBottom:14,padding:16}}>
+          <div className="repair-toolbar"><div><h3>Private workspace access</h3><p>Enter the existing INTEGRATION_ADMIN_KEY from Cloudflare Pages. It is sent only in a secure request header.</p></div><span className="workflow-badge">PRIVATE</span></div>
+          <input type="password" value={integrationKey} onChange={e=>setIntegrationKey(e.target.value)} placeholder="INTEGRATION_ADMIN_KEY" autoComplete="off" style={{width:"100%",maxWidth:420,marginTop:10}}/>
+        </section>
         <section className="panel repair-execution-panel">
           <div className="panel-heading"><div><h2>Auto-Repair Workspace</h2><p>Prepare an SEO title and meta description repair. Preview is read-only; apply requires explicit approval.</p></div><span className="repair-category approval">CONTROLLED MODE</span></div>
           <div className="repair-execution-grid">
@@ -532,12 +644,13 @@ export default function App() {
             <label>Proposed SEO title<input value={repairTitle} onChange={e=>setRepairTitle(e.target.value)} maxLength={70} placeholder="Clear, descriptive page title" /></label>
             <label>Proposed meta description<textarea value={repairDescription} onChange={e=>setRepairDescription(e.target.value)} maxLength={180} rows={3} placeholder="Accurately summarize this page for search visitors." /></label>
           </div>
-          <div className="repair-card-footer"><span>Cloudflare Pages edits go to a dedicated GitHub branch. WordPress creates a metadata backup before applying. WordPress rollback requires a fresh preview and a separate 5-minute approval.</span><div style={{display:'flex',gap:8,flexWrap:'wrap'}}><button disabled={repairBusy} onClick={()=>runRepair('preview')}>{repairBusy?'Working…':'Prepare preview'}</button><button className="repair-approved" disabled={repairBusy || !repairPreview?.preview || repairPlatform==='wordpress' && !repairPreview?.approval_token} onClick={()=>runRepair('apply')}>Approve & apply</button>{repairPlatform==='wordpress' && <><button disabled={repairBusy || !repairBackupId} onClick={()=>runRepair('rollback-preview')}>Prepare rollback</button><button className="repair-approved" disabled={repairBusy || !repairPreview?.rollback_preview || !repairPreview?.approval_token} onClick={()=>runRepair('rollback')}>Approve rollback</button></>}</div></div>
-          {repairPreview && <div className="repair-action"><small>{repairPreview.applied?'APPLIED & VERIFIED':'READ-ONLY PREVIEW'}</small><p>{repairPreview.url || repairPreview.filePath || 'Repair target'}</p><pre>{JSON.stringify(repairPreview,null,2)}</pre></div>}
+          <div className="repair-card-footer"><span>Cloudflare Pages edits go to a dedicated GitHub branch. WordPress creates a metadata backup before applying. WordPress rollback requires a fresh preview and a separate 5-minute approval.</span><div style={{display:'flex',gap:8,flexWrap:'wrap'}}><button disabled={repairBusy} onClick={()=>runRepair('preview')}>{repairBusy?'Working…':'Prepare preview'}</button>{repairPlatform==='wordpress' && repairJobId && <button disabled={repairBusy} onClick={refreshRepairJob}>Check queue result</button>}<button className="repair-approved" disabled={repairBusy || !repairPreview?.preview || repairPlatform==='wordpress' && !repairPreview?.approval_token} onClick={()=>runRepair('apply')}>Approve & apply</button>{repairPlatform==='wordpress' && <><button disabled={repairBusy || !repairBackupId} onClick={()=>runRepair('rollback-preview')}>Prepare rollback</button><button className="repair-approved" disabled={repairBusy || !repairPreview?.rollback_preview || !repairPreview?.approval_token} onClick={()=>runRepair('rollback')}>Approve rollback</button></>}</div></div>
+          {notice && <div className="notice" role="status" aria-live="polite">{notice}</div>}
+          {repairPreview && <div className="repair-action"><small>{repairPreview.applied?'APPLIED & VERIFIED':repairPreview.queued?'QUEUED':'READ-ONLY PREVIEW'}</small><p>{repairPreview.url || repairPreview.filePath || 'Repair target'}</p><pre>{JSON.stringify(repairPreview,null,2)}</pre></div>}
         </section>
         {!crawlResult ? <section className="panel repair-empty"><div className="coming-icon"><FileSearch size={24}/></div><h2>Run a full website crawl first</h2><p>Repair proposals are generated from actual page-level crawl findings. No sample issues or guessed fixes are shown.</p><button onClick={() => setActive('Site Audit')}>Open Site Audit</button></section> : (() => {
           const findings = buildDiagnosis(crawlResult);
-          const proposals = findings.flatMap((item:any) => item.pages.map((finding:any) => {
+          const proposals = crawlResult.crawlQuality?.reliable === false ? [] : findings.flatMap((item:any) => item.pages.map((finding:any) => {
             const safeIds:string[] = [];
             const approvalIds = ['title','title-length','description','description-length','h1','h2','duplicate-title','duplicate-description'];
             const category = safeIds.includes(item.id) ? 'Safe to Repair' : approvalIds.includes(item.id) ? 'Approval Required' : 'Manual Review';

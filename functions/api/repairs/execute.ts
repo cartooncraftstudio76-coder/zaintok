@@ -1,5 +1,6 @@
 type Env = {
   INTEGRATION_ADMIN_KEY?: string;
+  REPAIR_SIGNING_SECRET?: string;
   WP_SITE_URL?: string;
   WP_USERNAME?: string;
   WP_APP_PASSWORD?: string;
@@ -10,6 +11,8 @@ type Env = {
   CF_ACCOUNT_ID?: string;
   CF_API_TOKEN?: string;
   CF_PAGES_PROJECT?: string;
+  WP_AGENT_SECRET?: string;
+  WP_REPAIR_QUEUE?: { put(key: string, value: string, options?: { expirationTtl?: number }): Promise<void> };
 };
 
 type Context = { request: Request; env: Env };
@@ -29,16 +32,16 @@ function base64url(input: Uint8Array) {
   return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
 }
 async function signApproval(env: Env, payload: Record<string, unknown>) {
-  if (!env.INTEGRATION_ADMIN_KEY) throw new Error("Approval signing key is not configured.");
-  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(env.INTEGRATION_ADMIN_KEY), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  if (!env.REPAIR_SIGNING_SECRET || env.REPAIR_SIGNING_SECRET.length < 32) throw new Error("REPAIR_SIGNING_SECRET must be configured as a secret with at least 32 characters.");
+  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(env.REPAIR_SIGNING_SECRET), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
   const body = base64url(new TextEncoder().encode(JSON.stringify(payload)));
   const signature = new Uint8Array(await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(body)));
   return body + "." + base64url(signature);
 }
 async function verifyApproval(env: Env, token: string, expected: Record<string, unknown>) {
   const parts = token.split(".");
-  if (parts.length !== 2 || !env.INTEGRATION_ADMIN_KEY) return false;
-  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(env.INTEGRATION_ADMIN_KEY), { name: "HMAC", hash: "SHA-256" }, false, ["verify"]);
+  if (parts.length !== 2 || !env.REPAIR_SIGNING_SECRET || env.REPAIR_SIGNING_SECRET.length < 32) return false;
+  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(env.REPAIR_SIGNING_SECRET), { name: "HMAC", hash: "SHA-256" }, false, ["verify"]);
   const decode = (value: string) => Uint8Array.from(atob(value.replace(/-/g, "+").replace(/_/g, "/") + "=".repeat((4 - value.length % 4) % 4)), c => c.charCodeAt(0));
   try {
     const data = JSON.parse(new TextDecoder().decode(decode(parts[0])));
@@ -47,6 +50,27 @@ async function verifyApproval(env: Env, token: string, expected: Record<string, 
     return await crypto.subtle.verify("HMAC", key, decode(parts[1]), new TextEncoder().encode(parts[0]));
   } catch { return false; }
 }
+async function enqueueWordPressRepair(env: Env, targetUrl: string, action: "preview" | "apply" | "rollback-preview" | "rollback", title: string, description: string, backupId: string) {
+  if (!env.WP_REPAIR_QUEUE || !env.WP_AGENT_SECRET || env.WP_AGENT_SECRET.length < 32) {
+    throw new Error("WordPress outbound repair queue is not configured. Check WP_REPAIR_QUEUE binding and WP_AGENT_SECRET.");
+  }
+  if (!env.WP_SITE_URL) throw new Error("WP_SITE_URL is not configured.");
+  const site = safeSiteUrl(env.WP_SITE_URL);
+  const target = safeSiteUrl(targetUrl);
+  if (site.origin !== target.origin) throw new Error("The target URL must belong to the connected WordPress site.");
+  const id = crypto.randomUUID();
+  const key = "site:" + encodeURIComponent(site.origin.toLowerCase()) + ":job:" + id;
+  // Keep queued work available across low-traffic WordPress hosts that sync manually.
+  const job = {
+    id, site: site.origin, action, target: target.toString(),
+    title: action === "preview" || action === "apply" ? title : "",
+    description: action === "preview" || action === "apply" ? description : "",
+    backup_id: action === "rollback" || action === "rollback-preview" ? backupId : "",
+    status: "queued", created_at: Date.now(), expires_at: Date.now() + 24 * 60 * 60 * 1000
+  };
+  await env.WP_REPAIR_QUEUE.put(key, JSON.stringify(job), { expirationTtl: 86400 });
+  return { queued: true, verified: false, platform: "wordpress", job_id: id, status: "queued", message: "Approved repair is queued for the WordPress site. It will be applied only when the authenticated WordPress agent polls the queue; verification result will follow." };
+}
 function escapeHtml(value: string) {
   return value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
 }
@@ -54,15 +78,41 @@ function cleanText(value: unknown, max: number) {
   if (typeof value !== "string") return "";
   return value.replace(/[\u0000-\u001f\u007f]/g, " ").replace(/\s+/g, " ").trim().slice(0, max);
 }
-function safeSiteUrl(value: string) {
-  const u = new URL(value);
-  const h = u.hostname.toLowerCase();
-  if (u.protocol !== "https:" || u.username || u.password || h === "localhost" || h.endsWith(".local") || h.endsWith(".internal") || h.includes(":") ||
-      /^(10|127|169\.254|192\.168)\./.test(h) || /^172\.(1[6-9]|2[0-9]|3[01])\./.test(h)) {
-    throw new Error("Only public HTTPS website URLs are supported.");
+function isPrivateOrReservedIPv4(host: string): boolean {
+  const parts = host.split(".");
+  if (parts.length !== 4 || parts.some(part => !/^\d{1,3}$/.test(part) || Number(part) > 255)) return false;
+  const [a, b, c] = parts.map(Number);
+  return a === 0 || a === 10 || a === 127 || a >= 224 ||
+    (a === 100 && b >= 64 && b <= 127) ||
+    (a === 169 && b === 254) ||
+    (a === 172 && b >= 16 && b <= 31) ||
+    (a === 192 && (b === 0 || b === 168)) ||
+    (a === 192 && b === 88 && c === 99) ||
+    (a === 198 && (b === 18 || b === 19)) ||
+    (a === 198 && b === 51 && c === 100) ||
+    (a === 203 && b === 0 && c === 113);
+}
+
+function safeSiteUrl(value: string): URL {
+  let url: URL;
+  try { url = new URL(value); } catch { throw new Error("WordPress URL must be a valid public HTTPS URL."); }
+  const host = url.hostname.toLowerCase().replace(/\.$/, "").replace(/^\[|\]$/g, "");
+  const ipv4Literal = /^\d{1,3}(?:\.\d{1,3}){3}$/.test(host);
+  const ipv6Literal = host.includes(":");
+  const labels = host.split(".");
+  const labelsValid = host.length <= 253 && host.includes(".") && labels.every(label =>
+    label.length > 0 && label.length <= 63 && /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/.test(label)
+  ) && /^[a-z][a-z0-9-]{1,62}$/.test(labels[labels.length - 1]);
+  const blockedSuffixes = [".localhost", ".local", ".localdomain", ".internal", ".lan", ".home", ".corp", ".test", ".invalid", ".example", ".onion", ".arpa"];
+  if (url.protocol !== "https:" || url.username || url.password || url.port ||
+      ipv4Literal || ipv6Literal || isPrivateOrReservedIPv4(host) || !labelsValid ||
+      host === "localhost" || host === "metadata" || host === "metadata.google.internal" ||
+      blockedSuffixes.some(suffix => host.endsWith(suffix)) ||
+      /^\d+$/.test(labels[labels.length - 1])) {
+    throw new Error("WordPress URL must use a public DNS hostname over HTTPS; IP literals, local/reserved hostnames, credentials and custom ports are blocked.");
   }
-  u.hash = "";
-  return u;
+  url.hash = "";
+  return url;
 }
 async function timedFetch(url: string, init: RequestInit = {}) {
   const controller = new AbortController();
@@ -70,6 +120,7 @@ async function timedFetch(url: string, init: RequestInit = {}) {
   try { return await fetch(url, { ...init, signal: controller.signal, redirect: "error" }); }
   finally { clearTimeout(timer); }
 }
+
 function updateHtml(html: string, title: string, description: string) {
   if (!/<head\b[^>]*>/i.test(html) || !/<\/head\s*>/i.test(html)) throw new Error("The selected file does not contain a complete HTML head.");
   let next = html;
@@ -182,18 +233,7 @@ export const onRequestPost = async ({ request, env }: Context) => {
       return json({ error: "This approval is missing, expired, or does not match the exact preview. Prepare a fresh preview before applying." }, 403);
     }
     if (platform === "wordpress") {
-      if (body?.action === "rollback-preview") {
-        const preview = await wordpressRepair(env, target, "", "", "rollback-preview", backupId);
-        const approval_token = await signApproval(env, { ...approvalScope, exp: Date.now() + 5 * 60 * 1000 });
-        return json({ ...preview, approval_token, approval_expires_in_seconds: 300 });
-      }
-      if (body?.action === "rollback") return json(await wordpressRepair(env, target, "", "", "rollback", backupId));
-      if (body?.action === "preview") {
-        const preview = await wordpressRepair(env, target, title, description, "preview");
-        const approval_token = await signApproval(env, { ...approvalScope, exp: Date.now() + 5 * 60 * 1000 });
-        return json({ ...preview, approval_token, approval_expires_in_seconds: 300 });
-      }
-      return json(await wordpressRepair(env, target, title, description, "apply"));
+      return json(await enqueueWordPressRepair(env, target, body.action, title, description, backupId));
     }
     if (platform === "cloudflare-pages") {
       if (body?.action === "preview") {

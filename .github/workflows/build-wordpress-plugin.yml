@@ -1,0 +1,43 @@
+name: Build WordPress plugin ZIP
+# Package the plugin using the version declared in its PHP header.
+
+on:
+  push:
+    branches:
+      - fix/npm-babel-404
+    paths:
+      - 'wordpress-plugin/**'
+      - '.github/workflows/build-wordpress-plugin.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Validate plugin
+        run: php -l wordpress-plugin/zaintok-safe-repair-bridge.php
+      - name: Read plugin version
+        id: plugin
+        shell: bash
+        run: |
+          VERSION="$(sed -n 's/^ \* Version: //p' wordpress-plugin/zaintok-safe-repair-bridge.php | head -n 1)"
+          test -n "$VERSION"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+      - name: Package plugin
+        run: |
+          mkdir -p dist/zaintok-safe-repair-bridge
+          cp wordpress-plugin/zaintok-safe-repair-bridge.php dist/zaintok-safe-repair-bridge/
+          cd dist
+          zip -r "zaintok-safe-repair-bridge-${{ steps.plugin.outputs.version }}.zip" zaintok-safe-repair-bridge
+      - name: Upload ZIP artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: zaintok-safe-repair-bridge-${{ steps.plugin.outputs.version }}
+          path: dist/zaintok-safe-repair-bridge-${{ steps.plugin.outputs.version }}.zip
+          if-no-files-found: error
+          retention-days: 14
