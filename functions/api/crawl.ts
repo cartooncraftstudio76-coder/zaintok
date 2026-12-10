@@ -286,7 +286,7 @@ export const onRequestPost = async ({request}: PagesContext) => {
         if (primaryLooksIncomplete && requestBudget.used < requestBudget.limit) {
           try {
             const alternate = await getPage(finalUrl, origin, requestBudget, "ZaintokCrawler/0.4");
-            const alternateHtml = alternate.response.ok && /text\/html|application\/xhtml\\+xml/i.test(alternate.response.headers.get("content-type") || "")
+            const alternateHtml = alternate.response.ok && /text\/html|application\/xhtml\+xml/i.test(alternate.response.headers.get("content-type") || "")
               ? await readHtml(alternate.response) : "";
             fetchComparison.alternateStatus = alternate.response.status;
             fetchComparison.alternateHtmlCharacters = alternateHtml.length;
