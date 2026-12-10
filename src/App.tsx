@@ -341,6 +341,26 @@ export default function App() {
       try { data = JSON.parse(raw) } catch { data = { error: raw.slice(0, 300) || 'The crawl API returned an empty response.' } }
       if (!response.ok) throw new Error(data.error || `Crawl API returned HTTP ${response.status}.`)
       if (!data || !Array.isArray(data.pages)) throw new Error(data.error || `Crawl API returned an unexpected response (HTTP ${response.status}).`)
+      // Normalize diagnostics from both current and legacy crawl API response shapes.
+      const diagnostics = data.indexability?.diagnostics || data.diagnostics || null
+      const homepage = diagnostics?.homepage || null
+      const qualityWarnings: string[] = []
+      if (homepage && (homepage.status < 200 || homepage.status >= 300)) qualityWarnings.push('Homepage did not return a successful response.')
+      if (homepage && !/text\/html|application\/xhtml\+xml/i.test(homepage.contentType || '')) qualityWarnings.push('Homepage response was not HTML.')
+      if (homepage?.htmlLooksLikeChallenge) qualityWarnings.push('Homepage response resembles a security challenge or access-denied page.')
+      if (homepage && homepage.htmlCharacters < 500) qualityWarnings.push('Homepage HTML response is unusually small.')
+      if (homepage && homepage.anchorTags > 0 && homepage.extractedInternalLinks === 0) qualityWarnings.push('HTML contains anchor tags but no same-origin links were extracted.')
+      const sitemapCount = data.indexability?.sitemap?.urlCount ?? data.sitemap?.urlCount ?? 0
+      const linkCount = data.linkAnalysis?.totalInternalLinks ?? 0
+      if ((data.pages?.length || 0) <= 1 && linkCount === 0 && sitemapCount === 0) qualityWarnings.push('Only the homepage was crawled; site coverage is unverified.')
+      const crawlQuality = data.crawlQuality || {
+        reliable: qualityWarnings.length === 0 && (data.pages?.length || 0) > 1,
+        status: qualityWarnings.length === 0 && (data.pages?.length || 0) > 1 ? 'reliable' : 'needs-review',
+        warnings: qualityWarnings.length ? qualityWarnings : ['Crawler did not return enough coverage evidence to verify the crawl.'],
+        homepage
+      }
+      data.indexability = data.indexability ? { ...data.indexability, diagnostics } : { diagnostics, sitemap: { urlCount: sitemapCount, diagnostics: [] } }
+      data.crawlQuality = crawlQuality
       setCrawlResult(data)
       setNotice('Full website crawl completed. Review page-level findings below.')
     } catch (error) {
@@ -472,6 +492,20 @@ export default function App() {
             </details>}
             <p className="scan-disclaimer">Sitemap comparison uses same-origin sitemap URLs parsed in this run (up to 1,000 entries). A URL missing from the sitemap is a review item, not automatically an indexing error.</p>
           </section>}
+          <section className="panel" style={{marginTop:18,padding:18,borderColor:"#9bb7e8"}}>
+            <div className="panel-heading"><div><div className="eyebrow">CRAWLER DEBUG DATA</div><h3>Homepage & discovery diagnostics</h3><p>Raw technical evidence from this crawl. Missing values are shown explicitly rather than hidden.</p></div><span className="workflow-badge">{crawlResult.crawlQuality?.status || "unknown"}</span></div>
+            <div className="scan-summary">
+              <div><b>{crawlResult.indexability?.diagnostics?.homepage?.status ?? "—"}</b><span>Homepage HTTP</span></div>
+              <div><b>{crawlResult.indexability?.diagnostics?.homepage?.htmlCharacters ?? "—"}</b><span>HTML characters</span></div>
+              <div><b>{crawlResult.indexability?.diagnostics?.homepage?.anchorTags ?? "—"}</b><span>Anchor tags</span></div>
+              <div><b>{crawlResult.indexability?.diagnostics?.homepage?.extractedInternalLinks ?? "—"}</b><span>Links extracted</span></div>
+            </div>
+            <div className="diagnosis-grid" style={{marginTop:12}}>
+              <div><h4>Homepage response</h4><p>Final URL: {crawlResult.indexability?.diagnostics?.homepage?.finalUrl || "Not returned"}</p><p>Content-Type: {crawlResult.indexability?.diagnostics?.homepage?.contentType || "Not returned"}</p><p>Title detected: {crawlResult.indexability?.diagnostics?.homepage?.titleFound == null ? "Not returned" : crawlResult.indexability.diagnostics.homepage.titleFound ? "Yes" : "No"}</p><p>H1 headings: {crawlResult.indexability?.diagnostics?.homepage?.h1Count ?? "Not returned"}</p><p>Challenge detected: {crawlResult.indexability?.diagnostics?.homepage?.htmlLooksLikeChallenge == null ? "Not returned" : crawlResult.indexability.diagnostics.homepage.htmlLooksLikeChallenge ? "Yes" : "No"}</p></div>
+              <div><h4>Sitemap discovery</h4><p>robots.txt HTTP: {crawlResult.indexability?.robotsTxt?.status ?? "Not returned"}</p><p>robots.txt bytes: {crawlResult.indexability?.diagnostics?.robotsBytes ?? "Not returned"}</p><p>Sitemap candidates: {crawlResult.indexability?.diagnostics?.sitemapCandidates?.length ?? "Not returned"}</p><p>Sitemap URLs found: {crawlResult.indexability?.sitemap?.urlCount ?? "Not returned"}</p></div>
+            </div>
+            {(crawlResult.crawlQuality?.warnings || []).map((warning:string,i:number)=><p key={i} className="notice">{warning}</p>)}
+          </section>
           <div className="crawl-page-list">{crawlResult.pages?.map((page: any) => <details className="crawl-page" key={page.url}>
             <summary><span className={page.status >= 200 && page.status < 400 ? 'crawl-http good' : 'crawl-http bad'}>{page.status || 'ERR'}</span><span className="crawl-page-title">{page.title || page.url}</span><span className="crawl-page-url">{page.url}</span><span className="crawl-page-count">{page.checks?.filter((c: any) => c.status !== 'pass').length || 0} issues</span></summary>
             <div className="crawl-checks">{page.checks?.map((item: any) => <div className="scan-check" key={item.id}><span className={`check-status ${item.status}`}>{item.status === 'pass' ? <CheckCircle2 size={15}/> : item.status === 'error' ? <X size={15}/> : <CircleHelp size={15}/>}</span><div><b>{item.label}</b><p>{item.detail}</p></div><span className={`status-label ${item.status}`}>{item.status}</span></div>)}</div>
