@@ -326,11 +326,13 @@ export const onRequestPost = async ({request}: PagesContext) => {
         item.robots = {meta:robotsMeta,googlebot:googlebotMeta,xRobotsTag,noindex,nofollow};
         item.imageCount = images.length;
         item.imagesMissingAlt = missingAlt;
-        item.checks.push({id:"title",status:!title?"error":"pass",label:"Title",detail:!title?"Missing page title.":`Title found (${title.length} characters).`});
-        item.checks.push({id:"description",status:!description?"error":"pass",label:"Meta description",detail:!description?"Missing meta description.":`Description found (${description.length} characters).`});
+        const unverifiedRaw = html.length < 1500 && !title && h1s.length === 0;
+        item.verification = unverifiedRaw ? "unverified" : "verified";
+        item.checks.push({id:"title",status:!title?(unverifiedRaw?"warning":"error"):"pass",label:"Title",detail:!title?"Missing page title.":`Title found (${title.length} characters).`});
+        item.checks.push({id:"description",status:!description?(unverifiedRaw?"warning":"error"):"pass",label:unverifiedRaw&&!description?"Meta description (unverified)":"Meta description",detail:!description?(unverifiedRaw?"Could not verify from incomplete raw HTML; not a confirmed SEO defect.":"Missing meta description."):`Description found (${description.length} characters).`,classification:unverifiedRaw&&!description?"unverified":"confirmed"});
         item.checks.push({id:"title-length",status:!title?"error":title.length<30||title.length>60?"warning":"pass",label:"SEO title length",detail:`Title contains ${title.length} characters (recommended: about 30–60).`});
         item.checks.push({id:"description-length",status:!description?"error":description.length<70||description.length>160?"warning":"pass",label:"Meta description length",detail:`Description contains ${description.length} characters (recommended: about 70–160).`});
-        item.checks.push({id:"h1",status:h1s.length===0?"error":h1s.length>1?"warning":"pass",label:"H1 heading",detail:h1s.length===0?"No H1 heading found.":`${h1s.length} H1 heading(s) found.`});
+        item.checks.push({id:"h1",status:h1s.length===0?(unverifiedRaw?"warning":"error"):h1s.length>1?"warning":"pass",label:unverifiedRaw&&h1s.length===0?"H1 heading (unverified)":"H1 heading",detail:h1s.length===0?(unverifiedRaw?"Could not verify from incomplete raw HTML; not a confirmed SEO defect.":"No H1 heading found."):`${h1s.length} H1 heading(s) found.`,classification:unverifiedRaw&&h1s.length===0?"unverified":"confirmed"});
         item.checks.push({id:"h2",status:h2s.length===0?"warning":"pass",label:"H2 headings",detail:`${h2s.length} H2 heading(s) found.`});
         let canonicalOrigin = "";
         try { if (item.canonical) canonicalOrigin = new URL(item.canonical).origin; } catch {}
@@ -442,7 +444,7 @@ export const onRequestPost = async ({request}: PagesContext) => {
     if (homepageQuality && !/text\/html|application\/xhtml\+xml/i.test(homepageQuality.contentType || "")) crawlQualityWarnings.push("Homepage response was not HTML.");
     if (homepageQuality?.htmlLooksLikeChallenge) crawlQualityWarnings.push("Homepage response resembles a security challenge or access-denied page.");
     if (homepageQuality && homepageQuality.htmlCharacters < 500) crawlQualityWarnings.push("Homepage HTML response is unusually small.");
-    if (homepageQuality?.likelyJavaScriptShell) crawlQualityWarnings.push("Homepage appears to return a JavaScript application shell without server-rendered SEO content. This HTTP crawler does not execute JavaScript, so page-level SEO findings are provisional.");
+    if (homepageQuality?.likelyJavaScriptShell) crawlQualityWarnings.push("Homepage raw HTML is incomplete. Page-level SEO findings are unverified, not confirmed errors.");
     if (homepageQuality && homepageQuality.htmlCharacters < 1500 && !homepageQuality.titleFound && homepageQuality.h1Count === 0) crawlQualityWarnings.push("The fetched homepage has no detectable title or H1 in raw HTML. Confirm the public, logged-out source before treating missing metadata as a verified SEO defect.");
     if (homepageQuality && homepageQuality.anchorTags > 0 && homepageQuality.extractedInternalLinks === 0) crawlQualityWarnings.push("HTML contains anchor tags but no same-origin links were extracted.");
     if (homepageQuality && homepageQuality.extractedInternalLinks === 0 && sitemapEntries.length === 0) crawlQualityWarnings.push("No internal links or sitemap URLs were discovered; site coverage cannot be confirmed.");
