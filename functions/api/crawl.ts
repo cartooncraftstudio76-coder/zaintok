@@ -37,7 +37,7 @@ function validateUrl(value: string): URL {
 const RETRYABLE_STATUS = new Set([408, 425, 429, 500, 502, 503, 504]);
 const MAX_FETCH_ATTEMPTS = 3;
 
-async function getPage(start: URL, origin: string, budget: RequestBudget) {
+async function getPage(start: URL, origin: string, budget: RequestBudget, userAgent = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36") {
   let current = new URL(start);
   let attemptsUsed = 0;
   for (let hop = 0; hop <= 3; hop++) {
@@ -53,7 +53,7 @@ async function getPage(start: URL, origin: string, budget: RequestBudget) {
         consumeRequest(budget);
         response = await fetch(current.toString(), {
           redirect: "manual", signal: controller.signal,
-          headers: { "User-Agent": "ZaintokCrawler/0.2", "Accept": "text/html,application/xhtml+xml,*/*;q=0.4" }
+          headers: { "User-Agent": userAgent, "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8", "Accept-Language": "en-US,en;q=0.9", "Cache-Control": "no-cache" }
         });
         lastError = null;
       } catch (error) {
@@ -276,13 +276,37 @@ export const onRequestPost = async ({request}: PagesContext) => {
           pages.push(item);
           continue;
         }
-        const html = await readHtml(response);
+        let html = await readHtml(response);
+        let fetchProfile = "desktop-browser-like";
+        let fetchComparison: any = { primaryHtmlCharacters: html.length, primaryStatus: response.status };
+        // Compare a conventional search crawler UA when the first raw HTML looks incomplete.
+        // This is an HTTP comparison only; neither request executes client-side JavaScript.
+        const primaryLooksIncomplete = html.length < 1500 || !/<title\\b/i.test(html) ||
+          (!/<(?:a|area)\\b/i.test(html) && !/<h1\\b/i.test(html));
+        if (primaryLooksIncomplete && requestBudget.used < requestBudget.limit) {
+          try {
+            const alternate = await getPage(finalUrl, origin, requestBudget, "Googlebot");
+            const alternateHtml = alternate.response.ok && /text\\/html|application\\/xhtml\\+xml/i.test(alternate.response.headers.get("content-type") || "")
+              ? await readHtml(alternate.response) : "";
+            fetchComparison.alternateStatus = alternate.response.status;
+            fetchComparison.alternateHtmlCharacters = alternateHtml.length;
+            fetchComparison.alternateUserAgent = "Googlebot";
+            const score = (value: string) => (/<title\\b/i.test(value) ? 100 : 0) + (/<h1\\b/i.test(value) ? 30 : 0) + ((value.match(/<(?:a|area)\\b/gi) || []).length * 2) + Math.min(value.length, 10000) / 1000;
+            if (score(alternateHtml) > score(html)) {
+              html = alternateHtml;
+              fetchProfile = "googlebot-fallback";
+            }
+            fetchComparison.selectedProfile = fetchProfile;
+          } catch (error) {
+            fetchComparison.alternateError = error instanceof Error ? error.message : "Alternate request failed";
+          }
+        }
         const title = textOf((html.match(/<title\b[^>]*>([\s\S]*?)<\/title>/i)||[])[1] || "");
         const description = meta(html,"description");
         const h1s = [...html.matchAll(/<h1\b[^>]*>([\s\S]*?)<\/h1>/gi)].map(m=>textOf(m[1])).filter(Boolean);
         const h2s = [...html.matchAll(/<h2\b[^>]*>([\s\S]*?)<\/h2>/gi)].map(m=>textOf(m[1])).filter(Boolean);
         const links = extractLinks(html, finalUrl, origin);
-        if (isHomepageRequest) homepageDiagnostics.homepage = {requestedUrl:currentString,finalUrl:resolvedUrl,status:response.status,contentType:type,htmlCharacters:html.length,anchorTags:(html.match(/<(?:a|area)\b/gi)||[]).length,extractedInternalLinks:links.length,titleFound:!!title,h1Count:h1s.length,htmlLooksLikeChallenge:/cloudflare|captcha|security check|just a moment|access denied/i.test(html.slice(0,12000))};
+        if (isHomepageRequest) homepageDiagnostics.homepage = {requestedUrl:currentString,finalUrl:resolvedUrl,status:response.status,contentType:type,attempts,fetchProfile,fetchComparison,htmlCharacters:html.length,anchorTags:(html.match(/<(?:a|area)\\b/gi)||[]).length,extractedInternalLinks:links.length,titleFound:!!title,h1Count:h1s.length,htmlLooksLikeChallenge:/cloudflare|captcha|security check|just a moment|access denied/i.test(html.slice(0,12000)),likelyJavaScriptShell:html.length < 1500 && !title && (html.match(/<script\\b/gi)||[]).length > 0};
         const canonicalTag = (html.match(/<link\b[^>]*>/gi) || []).find((tag:string) => /\brel\s*=\s*["'][^"']*canonical[^"']*["']/i.test(tag)) || "";
         const canonicalHref = canonicalTag.match(/\bhref\s*=\s*["']([^"']+)["']/i)?.[1] || "";
         const robotsMeta = meta(html,"robots");
@@ -418,6 +442,8 @@ export const onRequestPost = async ({request}: PagesContext) => {
     if (homepageQuality && !/text\/html|application\/xhtml\+xml/i.test(homepageQuality.contentType || "")) crawlQualityWarnings.push("Homepage response was not HTML.");
     if (homepageQuality?.htmlLooksLikeChallenge) crawlQualityWarnings.push("Homepage response resembles a security challenge or access-denied page.");
     if (homepageQuality && homepageQuality.htmlCharacters < 500) crawlQualityWarnings.push("Homepage HTML response is unusually small.");
+    if (homepageQuality?.likelyJavaScriptShell) crawlQualityWarnings.push("Homepage appears to return a JavaScript application shell without server-rendered SEO content. This HTTP crawler does not execute JavaScript, so page-level SEO findings are provisional.");
+    if (homepageQuality && homepageQuality.htmlCharacters < 1500 && !homepageQuality.titleFound && homepageQuality.h1Count === 0) crawlQualityWarnings.push("The fetched homepage has no detectable title or H1 in raw HTML. Confirm the public, logged-out source before treating missing metadata as a verified SEO defect.");
     if (homepageQuality && homepageQuality.anchorTags > 0 && homepageQuality.extractedInternalLinks === 0) crawlQualityWarnings.push("HTML contains anchor tags but no same-origin links were extracted.");
     if (homepageQuality && homepageQuality.extractedInternalLinks === 0 && sitemapEntries.length === 0) crawlQualityWarnings.push("No internal links or sitemap URLs were discovered; site coverage cannot be confirmed.");
     if (pages.length === 1 && discovered === 0 && (homepageQuality?.extractedInternalLinks || 0) === 0 && sitemapEntries.length === 0) crawlQualityWarnings.push("Only the homepage was crawled. Treat page-level SEO findings as provisional.");
