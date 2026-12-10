@@ -281,20 +281,20 @@ export const onRequestPost = async ({request}: PagesContext) => {
         let fetchComparison: any = { primaryHtmlCharacters: html.length, primaryStatus: response.status };
         // Compare a conventional search crawler UA when the first raw HTML looks incomplete.
         // This is an HTTP comparison only; neither request executes client-side JavaScript.
-        const primaryLooksIncomplete = html.length < 1500 || !/<title\\b/i.test(html) ||
-          (!/<(?:a|area)\\b/i.test(html) && !/<h1\\b/i.test(html));
+        const primaryLooksIncomplete = html.length < 1500 || !/<title\b/i.test(html) ||
+          (!/<(?:a|area)\b/i.test(html) && !/<h1\b/i.test(html));
         if (primaryLooksIncomplete && requestBudget.used < requestBudget.limit) {
           try {
-            const alternate = await getPage(finalUrl, origin, requestBudget, "Googlebot");
-            const alternateHtml = alternate.response.ok && /text\\/html|application\\/xhtml\\+xml/i.test(alternate.response.headers.get("content-type") || "")
+            const alternate = await getPage(finalUrl, origin, requestBudget, "ZaintokCrawler/0.4");
+            const alternateHtml = alternate.response.ok && /text\/html|application\/xhtml\\+xml/i.test(alternate.response.headers.get("content-type") || "")
               ? await readHtml(alternate.response) : "";
             fetchComparison.alternateStatus = alternate.response.status;
             fetchComparison.alternateHtmlCharacters = alternateHtml.length;
-            fetchComparison.alternateUserAgent = "Googlebot";
-            const score = (value: string) => (/<title\\b/i.test(value) ? 100 : 0) + (/<h1\\b/i.test(value) ? 30 : 0) + ((value.match(/<(?:a|area)\\b/gi) || []).length * 2) + Math.min(value.length, 10000) / 1000;
+            fetchComparison.alternateUserAgent = "ZaintokCrawler/0.4";
+            const score = (value: string) => (/<title\b/i.test(value) ? 100 : 0) + (/<h1\b/i.test(value) ? 30 : 0) + ((value.match(/<(?:a|area)\b/gi) || []).length * 2) + Math.min(value.length, 10000) / 1000;
             if (score(alternateHtml) > score(html)) {
               html = alternateHtml;
-              fetchProfile = "googlebot-fallback";
+              fetchProfile = "crawler-fallback";
             }
             fetchComparison.selectedProfile = fetchProfile;
           } catch (error) {
@@ -306,7 +306,7 @@ export const onRequestPost = async ({request}: PagesContext) => {
         const h1s = [...html.matchAll(/<h1\b[^>]*>([\s\S]*?)<\/h1>/gi)].map(m=>textOf(m[1])).filter(Boolean);
         const h2s = [...html.matchAll(/<h2\b[^>]*>([\s\S]*?)<\/h2>/gi)].map(m=>textOf(m[1])).filter(Boolean);
         const links = extractLinks(html, finalUrl, origin);
-        if (isHomepageRequest) homepageDiagnostics.homepage = {requestedUrl:currentString,finalUrl:resolvedUrl,status:response.status,contentType:type,attempts,fetchProfile,fetchComparison,htmlCharacters:html.length,anchorTags:(html.match(/<(?:a|area)\\b/gi)||[]).length,extractedInternalLinks:links.length,titleFound:!!title,h1Count:h1s.length,htmlLooksLikeChallenge:/cloudflare|captcha|security check|just a moment|access denied/i.test(html.slice(0,12000)),likelyJavaScriptShell:html.length < 1500 && !title && (html.match(/<script\\b/gi)||[]).length > 0};
+        if (isHomepageRequest) homepageDiagnostics.homepage = {requestedUrl:currentString,finalUrl:resolvedUrl,status:response.status,contentType:type,attempts,fetchProfile,fetchComparison,htmlCharacters:html.length,anchorTags:(html.match(/<(?:a|area)\b/gi)||[]).length,extractedInternalLinks:links.length,titleFound:!!title,h1Count:h1s.length,htmlLooksLikeChallenge:/cloudflare|captcha|security check|just a moment|access denied/i.test(html.slice(0,12000)),likelyJavaScriptShell:html.length < 1500 && !title && (html.match(/<script\b/gi)||[]).length > 0};
         const canonicalTag = (html.match(/<link\b[^>]*>/gi) || []).find((tag:string) => /\brel\s*=\s*["'][^"']*canonical[^"']*["']/i.test(tag)) || "";
         const canonicalHref = canonicalTag.match(/\bhref\s*=\s*["']([^"']+)["']/i)?.[1] || "";
         const robotsMeta = meta(html,"robots");
