@@ -283,7 +283,7 @@ export const onRequestPost = async ({request}: PagesContext) => {
           const value = response.headers.get(name);
           if (value) safeResponseHeaders[name] = value;
         }
-        const challengePattern = /aes\\.js|__test\\s*=|[?&]i=1|document\\.cookie/i;
+        const challengePattern = /aes\.js|__test\s*=|[?&]i=1|document\.cookie/i;
         const primaryChallengeSignal = html.length < 2000 && challengePattern.test(html);
         let fetchProfile = "desktop-browser-like";
         let fetchComparison: any = { primaryHtmlCharacters: html.length, primaryStatus: response.status, primaryHeaders: safeResponseHeaders, primaryRawPreview: html.slice(0,1000), primaryChallengeSignal };
@@ -317,8 +317,9 @@ export const onRequestPost = async ({request}: PagesContext) => {
             fetchComparison.alternateError = error instanceof Error ? error.message : "Alternate request failed";
           }
         }
-        const challengeDetected = fetchComparison.primaryChallengeSignal === true ||
-          (fetchComparison.alternateChallengeSignal === true && fetchComparison.selectedProfile === "crawler-fallback");
+        const challengeDetected = fetchProfile === "crawler-fallback"
+          ? fetchComparison.alternateChallengeSignal === true
+          : fetchComparison.primaryChallengeSignal === true;
         const rawHtmlIncomplete = html.length < 1000 && !/<title\b/i.test(html) &&
           !/<(?:a|area)\b/i.test(html) && !/<h1\b/i.test(html);
         if (isHomepageRequest) homepageDiagnostics.homepage = {
