@@ -236,6 +236,79 @@ export function publicJob(job: RepairJob) {
   return { ...safe, approvalTokenReady: Boolean(approvalTokenHash && !job.approvalTokenUsedAt) };
 }
 
+type Snippet = { title: string; description: string } | null;
+
+function snippetOf(value: unknown): Snippet {
+  if (!value || typeof value !== "object") return null;
+  const record = value as Record<string, unknown>;
+  if (typeof record.title !== "string" && typeof record.description !== "string") return null;
+  return {
+    title: typeof record.title === "string" ? record.title : "",
+    description: typeof record.description === "string" ? record.description : "",
+  };
+}
+
+function jobSnippet(job: RepairJob): Snippet {
+  return job.title || job.description
+    ? { title: job.title || "", description: job.description || "" }
+    : null;
+}
+
+// Explicit allow-list for repair history. Never expose approval token hashes,
+// secrets, signatures or raw plugin payloads. Before/after values are derived
+// from the preview result, and for apply/rollback jobs from their linked
+// preview job, so existing KV records show complete history without migration.
+export function historyJob(job: RepairJob, allJobs: RepairJob[], rolledBackBackupIds: Set<string>) {
+  const result = job.result && typeof job.result === "object" ? job.result : {};
+  const linkedPreview = job.previewJobId
+    ? allJobs.find((candidate) => candidate.id === job.previewJobId)
+    : undefined;
+  const linkedResult = linkedPreview?.result && typeof linkedPreview.result === "object"
+    ? linkedPreview.result
+    : {};
+  const backupId = (typeof result.backup_id === "string" && result.backup_id) || job.backupId || "";
+  const before = snippetOf(result.current) || snippetOf(linkedResult.current);
+  const after = snippetOf(result.proposed) || jobSnippet(job) || snippetOf(linkedResult.proposed);
+  return {
+    id: job.id,
+    action: job.action,
+    status: job.status,
+    target: job.target,
+    created_at: job.createdAt,
+    updated_at: job.updatedAt,
+    completed_at: job.completedAt || null,
+    preview_job_id: job.previewJobId || null,
+    title: job.title || null,
+    description: job.description || null,
+    backup_id: backupId || null,
+    before,
+    after,
+    current: snippetOf(result.current),
+    proposed: snippetOf(result.proposed),
+    message: typeof result.message === "string" ? result.message : null,
+    preview: result.preview === true,
+    rollback_preview: result.rollback_preview === true,
+    applied: result.applied === true,
+    rolled_back: result.rolled_back === true,
+    verified: result.verified === true,
+    already_rolled_back: Boolean(backupId && rolledBackBackupIds.has(backupId)),
+  };
+}
+
+export function repairHistory(jobs: RepairJob[], limit = 50) {
+  const rolledBackBackupIds = new Set<string>();
+  for (const job of jobs) {
+    if (job.action !== "rollback" || job.status !== "completed") continue;
+    const resultBackup = job.result && typeof job.result.backup_id === "string" ? job.result.backup_id : "";
+    const backupId = resultBackup || job.backupId || "";
+    if (backupId) rolledBackBackupIds.add(backupId);
+  }
+  return [...jobs]
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.updatedAt.localeCompare(a.updatedAt))
+    .slice(0, Math.max(1, Math.min(50, Math.floor(limit) || 50)))
+    .map((job) => historyJob(job, jobs, rolledBackBackupIds));
+}
+
 export async function hashApprovalToken(token: string): Promise<string> {
   return sha256Hex(token);
 }

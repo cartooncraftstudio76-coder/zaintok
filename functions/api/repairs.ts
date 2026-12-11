@@ -1,7 +1,7 @@
 import {
   canonicalHandshakeEndpoint, constantTimeEqual, derivedSiteSecret, expectedSiteSecret, getJob,
   getRegisteredSite, hashApprovalToken, json, listJobs, newApprovalToken, normalizeSiteUrl,
-  publicJob, requireQueue, saveJob, saveRegisteredSite, secretVersionOf, siteKey, verifyAdmin,
+  publicJob, repairHistory, requireQueue, saveJob, saveRegisteredSite, secretVersionOf, siteKey, verifyAdmin,
   type RepairEnv, type RepairJob,
 } from "../_lib/repair-queue";
 
@@ -14,6 +14,7 @@ type RepairBody = {
   backup_id?: string;
   job_id?: string;
   approval_token?: string;
+  limit?: number;
 };
 
 function validTarget(siteUrl: string, value: unknown): string {
@@ -109,6 +110,12 @@ export const onRequestPost = async ({ request, env }: { request: Request; env: R
       let siteStatus: unknown = null;
       try { siteStatus = rawSite ? JSON.parse(rawSite) : null; } catch { siteStatus = null; }
       return json({ ok: true, site_url: siteUrl, counts, siteStatus, jobs: jobs.slice(-20).reverse().map(publicJob) });
+    }
+
+    if (action === "history" || action === "list-jobs") {
+      const jobs = await listJobs(env, siteUrl);
+      const history = repairHistory(jobs, typeof body.limit === "number" ? body.limit : 50);
+      return json({ ok: true, site_url: siteUrl, jobs: history, history });
     }
 
     if (action === "create-preview" || action === "create-rollback-preview") {

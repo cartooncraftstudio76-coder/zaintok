@@ -197,6 +197,82 @@ describe("WordPress repair queue", () => {
     expect(custom.data.handshake_endpoint).toBe("https://app.zaintok.example/api/wordpress/agent/handshake");
   });
 
+  it("returns site-only history and runs rollback preview approval end to end", async () => {
+    const environment = env();
+    const adminHeaders = { "content-type": "application/json", "X-Zaintok-Admin-Key": ADMIN };
+    const backupId = "123e4567-e89b-42d3-a456-426614174000";
+
+    // Unauthorized history is rejected.
+    const unauthorized = await post(repairs, "/api/repairs", { action: "history", site_url: SITE }, { "content-type": "application/json" }, environment);
+    expect(unauthorized.status).toBe(401);
+
+    // A job for another website must never appear in this site's history.
+    await post(repairs, "/api/repairs", {
+      action: "create-preview", site_url: "https://other.example", target: "https://other.example/",
+      title: "Other website title", description: "Other website description that is long enough for validation.",
+    }, adminHeaders, environment);
+
+    const preview = await post(repairs, "/api/repairs", {
+      action: "create-preview", site_url: SITE, target: `${SITE}/`,
+      title: "New homepage title", description: "New homepage description that is long enough for validation.",
+    }, adminHeaders, environment);
+    await post(queue, "/api/wordpress/agent/queue", { site_url: SITE, action: "poll", job_id: "" }, await signedHeaders("poll"), environment);
+    await post(queue, "/api/wordpress/agent/queue", {
+      site_url: SITE, action: "ack", job_id: preview.data.job.id,
+      result: { ok: true, preview: true, message: "Preview done.", current: { title: "Old title", description: "Old description" }, proposed: { title: "New homepage title", description: "New homepage description that is long enough for validation." } },
+    }, await signedHeaders("ack", preview.data.job.id), environment);
+    const token = await post(repairs, "/api/repairs", { action: "approval-token", site_url: SITE, job_id: preview.data.job.id }, adminHeaders, environment);
+    const approved = await post(repairs, "/api/repairs", { action: "approve", site_url: SITE, job_id: preview.data.job.id, approval_token: token.data.approval_token }, adminHeaders, environment);
+    await post(queue, "/api/wordpress/agent/queue", { site_url: SITE, action: "poll", job_id: "" }, await signedHeaders("poll"), environment);
+    await post(queue, "/api/wordpress/agent/queue", {
+      site_url: SITE, action: "ack", job_id: approved.data.job.id,
+      result: { ok: true, applied: true, verified: true, backup_id: backupId, message: "Approved repair applied and read-back verified." },
+    }, await signedHeaders("ack", approved.data.job.id), environment);
+
+    const history = await post(repairs, "/api/repairs", { action: "history", site_url: SITE }, adminHeaders, environment);
+    expect(history.data.ok).toBe(true);
+    expect(history.data.jobs).toHaveLength(2);
+    expect(history.data.jobs[0].action).toBe("apply"); // newest first
+    expect(history.data.jobs[0].backup_id).toBe(backupId);
+    expect(history.data.jobs[0].verified).toBe(true);
+    expect(history.data.jobs[0].before.title).toBe("Old title"); // linked preview
+    expect(history.data.jobs[0].after.title).toBe("New homepage title");
+    expect(history.data.jobs[0].already_rolled_back).toBe(false);
+    const serialized = JSON.stringify(history.data);
+    expect(serialized).not.toContain("approvalTokenHash");
+    expect(serialized).not.toContain("Other website");
+
+    // Rollback preview is read-only until approved with its own token.
+    const rollbackPreview = await post(repairs, "/api/repairs", {
+      action: "create-rollback-preview", site_url: SITE, target: `${SITE}/`, backup_id: backupId,
+    }, adminHeaders, environment);
+    expect(rollbackPreview.data.job.action).toBe("rollback-preview");
+    const rbPoll = await post(queue, "/api/wordpress/agent/queue", { site_url: SITE, action: "poll", job_id: "" }, await signedHeaders("poll"), environment);
+    expect(rbPoll.data.job.action).toBe("rollback-preview");
+    expect(rbPoll.data.job.backup_id).toBe(backupId);
+    await post(queue, "/api/wordpress/agent/queue", {
+      site_url: SITE, action: "ack", job_id: rollbackPreview.data.job.id,
+      result: { ok: true, rollback_preview: true, backup_id: backupId, message: "Rollback preview ready.", current: { title: "New homepage title", description: "New homepage description that is long enough for validation." }, proposed: { title: "Old title", description: "Old description" } },
+    }, await signedHeaders("ack", rollbackPreview.data.job.id), environment);
+    const rbToken = await post(repairs, "/api/repairs", { action: "approval-token", site_url: SITE, job_id: rollbackPreview.data.job.id }, adminHeaders, environment);
+    expect(rbToken.data.approval_token).toHaveLength(64);
+    const rbApproved = await post(repairs, "/api/repairs", { action: "approve", site_url: SITE, job_id: rollbackPreview.data.job.id, approval_token: rbToken.data.approval_token }, adminHeaders, environment);
+    expect(rbApproved.data.job.action).toBe("rollback");
+    await post(queue, "/api/wordpress/agent/queue", { site_url: SITE, action: "poll", job_id: "" }, await signedHeaders("poll"), environment);
+    const rbAck = await post(queue, "/api/wordpress/agent/queue", {
+      site_url: SITE, action: "ack", job_id: rbApproved.data.job.id,
+      result: { ok: true, rolled_back: true, verified: true, backup_id: backupId, message: "Rollback completed and read-back verified." },
+    }, await signedHeaders("ack", rbApproved.data.job.id), environment);
+    expect(rbAck.data.rolled_back).toBe(true);
+
+    const after = await post(repairs, "/api/repairs", { action: "history", site_url: SITE, limit: 50 }, adminHeaders, environment);
+    expect(after.data.jobs[0].action).toBe("rollback");
+    expect(after.data.jobs[0].before.title).toBe("New homepage title");
+    expect(after.data.jobs[0].after.title).toBe("Old title");
+    const applyEntry = after.data.jobs.find((job: any) => job.action === "apply");
+    expect(applyEntry.already_rolled_back).toBe(true);
+  });
+
   it("rejects an unsigned queue request", async () => {
     const result = await post(queue, "/api/wordpress/agent/queue", { site_url: SITE, action: "status", job_id: "" }, { "content-type": "application/json" }, env());
     expect(result.status).toBe(401);

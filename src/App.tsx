@@ -173,6 +173,8 @@ export default function App() {
   const [repairSiteSecret, setRepairSiteSecret] = useState('')
   const [repairHandshakeEndpoint, setRepairHandshakeEndpoint] = useState('')
   const [repairSecretVersion, setRepairSecretVersion] = useState<number | null>(null)
+  const [repairHistory, setRepairHistory] = useState<any[]>([])
+  const [repairHistoryLoaded, setRepairHistoryLoaded] = useState(false)
   async function repairRequest(payload:any) {
     if (!repairAdminKey.trim()) throw new Error('Enter the private INTEGRATION_ADMIN_KEY first.')
     const response = await fetch('/api/repairs', {method:'POST',headers:{'Content-Type':'application/json','X-Zaintok-Admin-Key':repairAdminKey},body:JSON.stringify({site_url:repairSiteUrl,...payload})})
@@ -194,6 +196,28 @@ export default function App() {
     try { const data = await repairRequest({action:'rotate-site-secret'}); setRepairSiteSecret(data.site_secret); setRepairHandshakeEndpoint(data.handshake_endpoint); setRepairSecretVersion(data.secret_version ?? null); setRepairNotice(data.message) }
     catch (error:any) { setRepairNotice(error.message || 'Site secret could not be rotated.') } finally { setRepairBusy('') }
   }
+  async function loadRepairHistory(silent = false) {
+    if (!repairSiteUrl.trim()) { if (!silent) setRepairNotice('Enter the website URL first.'); return }
+    if (!silent) { setRepairBusy('history'); setRepairNotice('') }
+    try {
+      const data = await repairRequest({action:'history',limit:50})
+      setRepairHistory(data.jobs || data.history || []); setRepairHistoryLoaded(true)
+      if (!silent) setRepairNotice((data.jobs || []).length ? 'Repair history loaded for this website.' : 'No repair history yet for this website.')
+    } catch (error:any) { if (!silent) setRepairNotice(error.message || 'Repair history could not be loaded.') }
+    finally { if (!silent) setRepairBusy('') }
+  }
+  async function prepareRollbackPreview(job:any) {
+    if (!job?.backup_id) { setRepairNotice('This repair has no backup ID, so rollback preview is not available.'); return }
+    if (job.already_rolled_back) { setRepairNotice('This backup has already been rolled back.'); return }
+    setRepairBusy('rollback-preview-' + job.id); setRepairApprovalToken(''); setRepairNotice('')
+    try {
+      const data = await repairRequest({action:'create-rollback-preview',target:job.target,backup_id:job.backup_id})
+      setRepairJob(data.job)
+      setRepairNotice('Rollback preview job queued. Nothing has been rolled back. Run Sync now in WordPress, then Check queue result here and review current vs restore values.')
+      if (repairHistoryLoaded) await loadRepairHistory(true)
+    } catch (error:any) { setRepairNotice(error.message || 'Rollback preview could not be created.') }
+    finally { setRepairBusy('') }
+  }
   async function prepareRepairPreview() {
     setRepairBusy('preview'); setRepairApprovalToken(''); setRepairNotice('')
     try { const data = await repairRequest({action:'create-preview',target:repairTarget,title:repairTitle,description:repairDescription}); setRepairJob(data.job); setRepairNotice(data.message + ' Then run Sync now in WordPress and check the queue result here.') }
@@ -206,14 +230,18 @@ export default function App() {
       const data = await repairRequest({action:'job',job_id:repairJob.id}); setRepairJob(data.job)
       if (data.job.status === 'completed' && (data.job.result?.preview || data.job.result?.rollback_preview) && !repairApprovalToken) {
         const tokenData = await repairRequest({action:'approval-token',job_id:data.job.id}); setRepairApprovalToken(tokenData.approval_token); setRepairJob(tokenData.job)
-        setRepairNotice('Preview completed. Review current vs proposed values, then approve only if they are correct.')
+        setRepairNotice(data.job.action === 'rollback-preview'
+          ? 'Rollback preview completed. Review current vs restore values. Nothing has been rolled back yet; approve only if the restore values are correct.'
+          : 'Preview completed. Review current vs proposed values, then approve only if they are correct.')
       } else setRepairNotice(`Queue result: ${data.job.status}. ${data.job.result?.message || 'Run Sync now in WordPress, then check again.'}`)
+      if (repairHistoryLoaded) await loadRepairHistory(true)
     } catch (error:any) { setRepairNotice(error.message || 'Queue result could not be checked.') } finally { setRepairBusy('') }
   }
   async function approveRepair() {
     if (!repairJob?.id || !repairApprovalToken) { setRepairNotice('A successful preview and approval token are required first.'); return }
+    if (repairJob.action === 'rollback-preview' && !window.confirm('Approve this exact rollback preview?\n\nThis queues a rollback that restores the backup title and description shown in the preview. Run Sync now in WordPress afterwards to apply it.')) return
     setRepairBusy('approve'); setRepairNotice('')
-    try { const data = await repairRequest({action:'approve',job_id:repairJob.id,approval_token:repairApprovalToken}); setRepairJob(data.job); setRepairApprovalToken(''); setRepairNotice(data.message + ' Then check the queue result here.') }
+    try { const data = await repairRequest({action:'approve',job_id:repairJob.id,approval_token:repairApprovalToken}); setRepairJob(data.job); setRepairApprovalToken(''); setRepairNotice(data.message + ' Run Sync now in WordPress, then check the queue result here.'); if (repairHistoryLoaded) await loadRepairHistory(true) }
     catch (error:any) { setRepairNotice(error.message || 'Repair could not be approved.') } finally { setRepairBusy('') }
   }
   async function testIntegration(platform: 'wordpress' | 'github' | 'cloudflare') {
@@ -523,19 +551,36 @@ export default function App() {
             <textarea value={repairDescription} onChange={e=>setRepairDescription(e.target.value)} placeholder="Proposed SEO description (50-180 characters)" rows={3} />
           </div>
           <div style={{display:'flex',gap:8,flexWrap:'wrap',marginTop:14}}>
-            <button disabled={repairBusy==='register'} onClick={registerRepairSite}>{repairBusy==='register'?'Registering…':'Register website'}</button>
-            <button disabled={repairBusy==='rotate'} onClick={rotateRepairSiteSecret}>{repairBusy==='rotate'?'Rotating…':'Rotate site secret'}</button>
-            <button disabled={repairBusy==='preview'} onClick={prepareRepairPreview}>{repairBusy==='preview'?'Preparing…':'Prepare preview'}</button>
-            <button disabled={!repairJob || repairBusy==='check'} onClick={checkRepairQueue}>{repairBusy==='check'?'Checking…':'Check queue result'}</button>
-            <button disabled={!repairApprovalToken || repairBusy==='approve'} onClick={approveRepair}>{repairBusy==='approve'?'Approving…':'Approve & queue repair'}</button>
+            <button disabled={!!repairBusy} onClick={registerRepairSite}>{repairBusy==='register'?'Registering…':'Register website'}</button>
+            <button disabled={!!repairBusy} onClick={rotateRepairSiteSecret}>{repairBusy==='rotate'?'Rotating…':'Rotate site secret'}</button>
+            <button disabled={!!repairBusy} onClick={prepareRepairPreview}>{repairBusy==='preview'?'Preparing…':'Prepare preview'}</button>
+            <button disabled={!repairJob || !!repairBusy} onClick={checkRepairQueue}>{repairBusy==='check'?'Checking…':'Check queue result'}</button>
+            <button disabled={!repairApprovalToken || !!repairBusy} onClick={approveRepair}>{repairBusy==='approve'?'Approving…':repairJob?.action==='rollback-preview'?'Approve & queue rollback':'Approve & queue repair'}</button>
+            <button disabled={!!repairBusy} onClick={()=>loadRepairHistory()}>{repairBusy==='history'?'Loading history…':'Load repair history'}</button>
           </div>
           {repairNotice && <div className="notice" style={{marginTop:12}}>{repairNotice}</div>}
           {repairSiteSecret && <div className="finding-detail" style={{marginTop:12}}><h4>Plugin connection for this website only</h4><p>Handshake endpoint</p><code style={{overflowWrap:'anywhere'}}>{repairHandshakeEndpoint}</code><p style={{marginTop:10}}>Site secret{repairSecretVersion ? ` (version ${repairSecretVersion})` : ''}</p><code style={{overflowWrap:'anywhere'}}>{repairSiteSecret}</code><p className="diagnosis-note">Paste these into the Zaintok plugin settings on this website. Every website gets a different secret. Never share this secret in chat or screenshots. Rotating the secret makes the old one stop working immediately.</p></div>}
-          {repairJob && <div className="finding-detail" style={{marginTop:14}}><h4>{repairJob.action} job · {repairJob.status}</h4><p>{repairJob.target}</p>
-            {repairJob.result?.current && <div className="diagnosis-grid"><div><small>CURRENT TITLE</small><p>{repairJob.result.current.title || 'Empty'}</p><small>CURRENT DESCRIPTION</small><p>{repairJob.result.current.description || 'Empty'}</p></div><div><small>PROPOSED TITLE</small><p>{repairJob.result.proposed?.title || repairJob.title || '—'}</p><small>PROPOSED DESCRIPTION</small><p>{repairJob.result.proposed?.description || repairJob.description || '—'}</p></div></div>}
+          {repairJob && <div className="finding-detail" style={{marginTop:14}}><h4>{repairJob.action === 'rollback-preview' ? 'Rollback preview' : repairJob.action} job · {repairJob.status}</h4><p>{repairJob.target}</p>
+            {repairJob.result?.current && <div className="diagnosis-grid"><div><small>CURRENT TITLE</small><p>{repairJob.result.current.title || 'Empty'}</p><small>CURRENT DESCRIPTION</small><p>{repairJob.result.current.description || 'Empty'}</p></div><div><small>{repairJob.action === 'rollback-preview' ? 'RESTORE TITLE' : 'PROPOSED TITLE'}</small><p>{repairJob.result.proposed?.title || repairJob.title || '—'}</p><small>{repairJob.action === 'rollback-preview' ? 'RESTORE DESCRIPTION' : 'PROPOSED DESCRIPTION'}</small><p>{repairJob.result.proposed?.description || repairJob.description || '—'}</p></div></div>}
             {repairJob.result?.message && <p className="diagnosis-note">{repairJob.result.message}</p>}
-            {repairJob.result?.backup_id && <p>Backup ID: <code>{repairJob.result.backup_id}</code></p>}
+            {(repairJob.result?.backup_id || repairJob.backupId) && <p>Backup ID: <code>{repairJob.result?.backup_id || repairJob.backupId}</code></p>}
             {repairApprovalToken && <p className="diagnosis-note">Approval token received and held only in this browser session. It expires in 30 minutes and can be used once.</p>}
+          </div>}
+          {repairHistoryLoaded && <div style={{marginTop:18}}>
+            <div className="repair-toolbar"><div><h3>Repair history</h3><p>Latest 50 jobs for this website only, newest first. Rollback always needs a fresh preview and your approval.</p></div><span className="workflow-badge">{repairHistory.length} JOBS</span></div>
+            {repairHistory.length === 0 ? <div className="repair-empty panel" style={{marginTop:12}}><b>No repair history yet</b><p>Preview, apply and rollback jobs for this website will appear here.</p></div> :
+            <div className="repair-list" style={{marginTop:12}}>{repairHistory.map((job:any) => <article className="repair-card" key={job.id}>
+              <div className="repair-card-top"><div><span className={'repair-category '+(job.status==='completed'?'safe':job.status==='failed'?'manual':'approval')}>{job.action.replace('-',' ').toUpperCase()}</span><h4>{job.action === 'rollback-preview' ? 'Rollback preview' : job.action} · {job.status}</h4></div><span className={'priority '+(job.status==='completed'?'priority-low':job.status==='failed'?'priority-high':'priority-medium')}>{job.status}</span></div>
+              <p>{job.target}</p>
+              <small>{new Date(job.created_at).toLocaleString()}{job.completed_at ? ' · completed ' + new Date(job.completed_at).toLocaleString() : ''}</small>
+              {(job.before || job.after) && <div className="diagnosis-grid" style={{marginTop:10}}><div><small>BEFORE / CURRENT TITLE</small><p>{job.before?.title || '—'}</p><small>BEFORE / CURRENT DESCRIPTION</small><p>{job.before?.description || '—'}</p></div><div><small>{job.action === 'rollback-preview' || job.action === 'rollback' ? 'RESTORE TITLE' : 'AFTER / PROPOSED TITLE'}</small><p>{job.after?.title || '—'}</p><small>{job.action === 'rollback-preview' || job.action === 'rollback' ? 'RESTORE DESCRIPTION' : 'AFTER / PROPOSED DESCRIPTION'}</small><p>{job.after?.description || '—'}</p></div></div>}
+              {job.message && <p className="diagnosis-note">{job.message}</p>}
+              <div className="repair-card-footer"><span>{job.backup_id ? <>Backup ID: <code style={{overflowWrap:'anywhere'}}>{job.backup_id}</code></> : 'No backup ID'}{job.verified ? ' · Verified ✓' : ''}{job.applied ? ' · Applied' : ''}{job.rolled_back ? ' · Rolled back' : ''}</span>
+              {job.action === 'apply' && job.status === 'completed' && job.backup_id && (job.already_rolled_back
+                ? <span className="workflow-badge">ALREADY ROLLED BACK</span>
+                : <button disabled={!!repairBusy} onClick={()=>prepareRollbackPreview(job)}>{repairBusy==='rollback-preview-'+job.id?'Preparing…':'Prepare rollback preview'}</button>)}
+              </div>
+            </article>)}</div>}
           </div>}
           <p className="muted-label" style={{marginTop:10}}>Preview is read-only. Nothing is applied until you approve the exact preview. After approval, WordPress creates a backup, applies the change and read-back verifies it.</p>
         </section>
