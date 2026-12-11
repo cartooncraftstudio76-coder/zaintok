@@ -168,6 +168,149 @@ function safeEvidenceSnippet(html: string) {
     .replace(/(document\.cookie\s*=\s*["'][^"']*["'])/gi, "document.cookie=[REDACTED]")
     .replace(/(__test=)[^;"'\s]+/gi, "$1[REDACTED]");
 }
+
+// ---- GEO/AEO + extended SEO extraction (transparent, evidence-based) ----
+const AI_CRAWLERS = ["GPTBot","OAI-SearchBot","ChatGPT-User","ClaudeBot","Claude-Web","PerplexityBot","Google-Extended","CCBot","Bytespider"];
+function attrOf(tag:string,name:string){
+  const m=tag.match(new RegExp("\\b"+name+"\\s*=\\s*[\"']([^\"']*)[\"']","i"))||tag.match(new RegExp("\\b"+name+"\\s*=\\s*([^\\s\"'/>]+)","i"));
+  return m?decode(m[1].trim()):"";
+}
+function metaBy(html:string,attrName:string,key:string){
+  for(const tag of html.match(/<meta\b[^>]*>/gi)||[]){
+    if(attrOf(tag,attrName).toLowerCase()===key.toLowerCase()) return attrOf(tag,"content");
+  }
+  return "";
+}
+function collectJsonLd(html:string){
+  const types=new Set<string>();let invalid=0,blocks=0;let author="",datePublished="",dateModified="";
+  const walk=(node:any,depth:number)=>{
+    if(!node||typeof node!=="object"||depth>6)return;
+    if(Array.isArray(node)){for(const n of node.slice(0,50))walk(n,depth+1);return;}
+    const t=node["@type"];
+    if(typeof t==="string")types.add(t);
+    if(Array.isArray(t))for(const x of t)if(typeof x==="string")types.add(x);
+    const a=node.author;
+    if(!author&&a){author=typeof a==="string"?a:(a.name||(Array.isArray(a)?(a[0]?.name||""):""))||"";}
+    if(!datePublished&&typeof node.datePublished==="string")datePublished=node.datePublished;
+    if(!dateModified&&typeof node.dateModified==="string")dateModified=node.dateModified;
+    for(const k of ["@graph","mainEntity","itemListElement","hasPart"])if(node[k])walk(node[k],depth+1);
+  };
+  for(const m of html.matchAll(/<script\b[^>]*type\s*=\s*["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi)){
+    blocks++;
+    try{walk(JSON.parse(m[1].trim()),0);}catch{invalid++;}
+  }
+  return {types:[...types].slice(0,30),blocks,invalid,author:String(author).slice(0,120),datePublished:datePublished.slice(0,40),dateModified:dateModified.slice(0,40)};
+}
+function visibleText(html:string){
+  const body=(html.match(/<body\b[^>]*>([\s\S]*?)<\/body>/i)||[])[1]||html;
+  return textOf(body.replace(/<script\b[\s\S]*?<\/script>/gi," ").replace(/<style\b[\s\S]*?<\/style>/gi," ").replace(/<noscript\b[\s\S]*?<\/noscript>/gi," "));
+}
+function extractGeoSignals(html:string,finalUrl:URL,origin:string){
+  const lang=attrOf((html.match(/<html\b[^>]*>/i)||[""])[0],"lang");
+  const viewport=metaBy(html,"name","viewport");
+  const og={title:metaBy(html,"property","og:title"),description:metaBy(html,"property","og:description"),image:metaBy(html,"property","og:image"),type:metaBy(html,"property","og:type"),url:metaBy(html,"property","og:url")};
+  const twitter={card:metaBy(html,"name","twitter:card"),title:metaBy(html,"name","twitter:title"),description:metaBy(html,"name","twitter:description"),image:metaBy(html,"name","twitter:image")};
+  const jsonLd=collectJsonLd(html);
+  const microdata=/\bitemscope\b/i.test(html),rdfa=/\btypeof\s*=/i.test(html);
+  const headingCounts:Record<string,number>={};const headingTexts:string[]=[];
+  for(let lvl=1;lvl<=6;lvl++){
+    const hs=[...html.matchAll(new RegExp("<h"+lvl+"\\b[^>]*>([\\s\\S]*?)</h"+lvl+">","gi"))].map(m=>textOf(m[1])).filter(Boolean);
+    headingCounts["h"+lvl]=hs.length;headingTexts.push(...hs);
+  }
+  const questionHeadings=headingTexts.filter(h=>/\?\s*$/.test(h)||/^(how|what|why|when|where|which|who|can|does|do|is|are|should)\b/i.test(h)).slice(0,10);
+  const text=visibleText(html);
+  const wordCount=text?text.split(/\s+/).filter(Boolean).length:0;
+  const faqSchema=jsonLd.types.some(t=>/FAQPage|QAPage/i.test(t));
+  const faqContent=faqSchema||/frequently asked questions|\bFAQs?\b/i.test(text.slice(0,20000))||questionHeadings.length>=2;
+  const externalDomains=new Map<string,number>();let externalLinks=0;
+  for(const m of html.matchAll(/<a\b[^>]*href\s*=\s*["']([^"'\s]+)["']/gi)){
+    try{const u=new URL(decode(m[1]),finalUrl);if(u.origin!==origin&&["http:","https:"].includes(u.protocol)){externalLinks++;externalDomains.set(u.hostname,(externalDomains.get(u.hostname)||0)+1);}}catch{}
+  }
+  const author=(metaBy(html,"name","author")||metaBy(html,"property","article:author")||jsonLd.author).slice(0,120);
+  const datePublished=(metaBy(html,"property","article:published_time")||jsonLd.datePublished).slice(0,40);
+  const dateModified=(metaBy(html,"property","article:modified_time")||jsonLd.dateModified).slice(0,40);
+  return {
+    lang,viewport:!!viewport,openGraph:og,twitter,
+    structuredData:{jsonLdTypes:jsonLd.types,jsonLdBlocks:jsonLd.blocks,invalidJsonLd:jsonLd.invalid,microdata,rdfa},
+    author,datePublished,dateModified,wordCount,headingCounts,
+    questionHeadings,faqSchema,faqContent,
+    listCount:(html.match(/<(ul|ol)\b/gi)||[]).length,tableCount:(html.match(/<table\b/gi)||[]).length,
+    externalLinks,citationDomains:[...externalDomains.entries()].sort((a,b)=>b[1]-a[1]).slice(0,20).map(([domain,count])=>({domain,count}))
+  };
+}
+function parseAiCrawlerRules(robotsText:string){
+  type Group={agents:string[];rules:{type:string;path:string}[]};
+  const groups:Group[]=[];let current:Group|null=null;let sawRule=false;
+  for(const rawLine of robotsText.split(/\r?\n/)){
+    const line=rawLine.replace(/#.*$/,"").trim();if(!line)continue;
+    const idx=line.indexOf(":");if(idx<0)continue;
+    const field=line.slice(0,idx).trim().toLowerCase(),value=line.slice(idx+1).trim();
+    if(field==="user-agent"){
+      if(!current||sawRule){current={agents:[],rules:[]};groups.push(current);sawRule=false;}
+      current.agents.push(value.toLowerCase());
+    }else if((field==="disallow"||field==="allow")&&current){
+      sawRule=true;current.rules.push({type:field,path:value});
+    }
+  }
+  return AI_CRAWLERS.map(bot=>{
+    const name=bot.toLowerCase();
+    const specific=groups.filter(g=>g.agents.includes(name));
+    const star=groups.filter(g=>g.agents.includes("*"));
+    const applicable=specific.length?specific:star;
+    if(!applicable.length)return{bot,status:"unspecified",via:"no matching robots.txt group"};
+    const rules=applicable.flatMap(g=>g.rules);
+    const blockedAll=rules.some(r=>r.type==="disallow"&&r.path==="/");
+    const allowedRoot=rules.some(r=>r.type==="allow"&&(r.path==="/"||r.path==="/$"));
+    return{bot,status:blockedAll&&!allowedRoot?"blocked":"allowed",via:specific.length?"specific user-agent group":"* user-agent group"};
+  });
+}
+// Score weights (documented, transparent): each score is out of 100.
+// SEO: title 15, description 15, H1 10, canonical 10, indexable 10, HTTPS 5,
+//      lang 5, viewport 5, Open Graph 5, image ALT 5, outbound internal 5, inbound internal 5.
+// GEO: structured data 15, entity/org schema 10, relevant schema 10, author/date 10,
+//      citations 10, content depth 10, question/answer headings 10, OG/social 10,
+//      lang/viewport 5, AI crawler access 5, llms.txt 5.
+// AEO: question headings 20, FAQ content/schema 20, answer schema 15, content depth 15,
+//      structured data 10, author/date 10, lists/tables 5, citations 5.
+const ENTITY_TYPES=["Organization","LocalBusiness","Person","WebSite","Brand"];
+const RELEVANT_TYPES=["Article","BlogPosting","NewsArticle","Product","FAQPage","QAPage","HowTo","Recipe","Event","Course","SoftwareApplication","WebPage","BreadcrumbList","Review","AggregateRating"];
+const ANSWER_TYPES=["FAQPage","QAPage","HowTo"];
+function depthPoints(words:number,max:number){return words>=600?max:words>=300?max/2:words>=150?max/4:0;}
+function pageScores(page:any,aiAccessRatio:number,llmsFound:boolean){
+  const g=page.geo||{};const types:string[]=g.structuredData?.jsonLdTypes||[];
+  const has=(list:string[])=>types.some(t=>list.some(x=>t.toLowerCase()===x.toLowerCase()));
+  const ogCount=Object.values(g.openGraph||{}).filter(Boolean).length;
+  const socialCount=ogCount+Object.values(g.twitter||{}).filter(Boolean).length;
+  const authorDate=(g.author?0.5:0)+((g.datePublished||g.dateModified)?0.5:0);
+  const citations=g.externalLinks>=3?1:g.externalLinks>=1?0.5:0;
+  const seo=Math.round(
+    (page.title?15:0)+(page.description?15:0)+(page.h1Count===1?10:page.h1Count>1?5:0)+
+    (page.canonical?10:0)+(!page.robots?.noindex?10:0)+(String(page.url).startsWith("https:")?5:0)+
+    (g.lang?5:0)+(g.viewport?5:0)+(ogCount>=3?5:ogCount>0?2.5:0)+
+    ((page.imagesMissingAlt||0)===0?5:2.5)+((page.outboundInternalLinks||0)>0?5:0)+((page.inboundInternalLinks||0)>0?5:2.5));
+  const geo=Math.round(
+    (types.length?15:0)+(has(ENTITY_TYPES)?10:0)+(has(RELEVANT_TYPES)?10:0)+authorDate*10+
+    citations*10+depthPoints(g.wordCount||0,10)+((g.questionHeadings?.length||0)>=1?10:0)+
+    (socialCount>=5?10:socialCount>0?5:0)+((g.lang?2.5:0)+(g.viewport?2.5:0))+
+    aiAccessRatio*5+(llmsFound?5:0));
+  const aeo=Math.round(
+    ((g.questionHeadings?.length||0)>=2?20:(g.questionHeadings?.length||0)===1?10:0)+
+    (g.faqContent?20:0)+(has(ANSWER_TYPES)?15:0)+depthPoints(g.wordCount||0,15)+
+    (types.length?10:0)+authorDate*10+(((g.listCount||0)+(g.tableCount||0))>0?5:0)+citations*5);
+  const gaps:string[]=[];
+  if(!types.length)gaps.push("No JSON-LD structured data");
+  if(!has(ENTITY_TYPES))gaps.push("No Organization/Person entity schema");
+  if(!g.faqContent)gaps.push("No FAQ / question-answer content detected");
+  if(!(g.questionHeadings?.length))gaps.push("No question-style headings");
+  if((g.wordCount||0)<300)gaps.push("Thin visible content ("+(g.wordCount||0)+" words)");
+  if(!g.author&&!g.datePublished&&!g.dateModified)gaps.push("No author/date signals");
+  if(!g.externalLinks)gaps.push("No outbound citation links");
+  if(ogCount<3)gaps.push("Incomplete Open Graph tags");
+  if(!g.lang)gaps.push("Missing html lang");
+  if(!g.viewport)gaps.push("Missing viewport meta");
+  return{seo,geo,aeo,gaps:gaps.slice(0,8)};
+}
+
 export const onRequestPost = async ({request}: PagesContext) => {
   try {
     const body = await request.json() as {url?: string; maxPages?: number};
@@ -297,6 +440,15 @@ export const onRequestPost = async ({request}: PagesContext) => {
         item.checks.push({id:"indexability",status:noindex?"warning":"pass",label:"Indexability directives",detail:noindex?`A noindex directive was found. Meta robots: ${robotsMeta || "none"}; Googlebot: ${googlebotMeta || "none"}; X-Robots-Tag: ${xRobotsTag || "none"}`:"No noindex directive detected in meta robots or X-Robots-Tag."});
         item.checks.push({id:"image-alt",status:missingAlt>0?"warning":"pass",label:"Image ALT attributes",detail:`${missingAlt} of ${images.length} images have a missing or empty ALT attribute.`});
         item.checks.push({id:"https",status:finalUrl.protocol==="https:"?"pass":"warning",label:"HTTPS",detail:finalUrl.protocol==="https:"?"Page uses HTTPS.":"Page uses HTTP."});
+        const geo=extractGeoSignals(html,finalUrl,origin);
+        item.geo=geo;item.parsedContent=true;
+        const ogPresent=Object.values(geo.openGraph).filter(Boolean).length;
+        const twPresent=Object.values(geo.twitter).filter(Boolean).length;
+        item.checks.push({id:"lang",status:geo.lang?"pass":"warning",label:"HTML language",detail:geo.lang?`html lang="${geo.lang}"`:"No lang attribute on the <html> element."});
+        item.checks.push({id:"viewport",status:geo.viewport?"pass":"warning",label:"Viewport meta",detail:geo.viewport?"Viewport meta tag found.":"No viewport meta tag found (mobile rendering signal)."});
+        item.checks.push({id:"open-graph",status:ogPresent>=3?"pass":"warning",label:"Open Graph tags",detail:`${ogPresent} of 5 Open Graph fields found (title, description, image, type, url).`});
+        item.checks.push({id:"twitter-card",status:twPresent>=2?"pass":"warning",label:"Twitter/X card tags",detail:`${twPresent} of 4 Twitter card fields found.`});
+        item.checks.push({id:"structured-data",status:geo.structuredData.invalidJsonLd>0?"warning":geo.structuredData.jsonLdTypes.length?"pass":"warning",label:"Structured data (JSON-LD)",detail:geo.structuredData.invalidJsonLd>0?`${geo.structuredData.invalidJsonLd} JSON-LD block(s) could not be parsed.`+ (geo.structuredData.jsonLdTypes.length?` Types found: ${geo.structuredData.jsonLdTypes.join(", ")}`:""):geo.structuredData.jsonLdTypes.length?`Schema types: ${geo.structuredData.jsonLdTypes.join(", ")}`:"No JSON-LD structured data found."});
         pages.push(item);
         for (const link of links) {
           if (!queued.has(link) && !visited.has(link) && queued.size < 5000) { queued.add(link); queue.push(link); discovered++; }
@@ -316,6 +468,12 @@ export const onRequestPost = async ({request}: PagesContext) => {
       robotsStatus = response.status;
       if (response.ok) robotsText = text.slice(0, 250_000);
     } catch {}
+    const aiCrawlers=parseAiCrawlerRules(robotsText);
+    let llmsTxt:any={url:new URL("/llms.txt",start).toString(),status:0,found:false,characters:0,note:"llms.txt is an optional, experimental convention. Its presence does not guarantee AI citation or ranking."};
+    try{
+      const {response,text}=await getAuditResource(new URL("/llms.txt",start),origin);
+      llmsTxt={...llmsTxt,status:response.status,found:response.ok&&text.trim().length>0,characters:text.length};
+    }catch{}
     const sitemapCandidates = new Set<string>([new URL("/sitemap.xml", start).toString()]);
     for (const match of robotsText.matchAll(/^\s*Sitemap:\s*(\S+)/gim)) {
       try {
@@ -431,6 +589,43 @@ export const onRequestPost = async ({request}: PagesContext) => {
       pagesWithoutOutgoing:pagesWithoutOutgoing.map((page:any)=>({url:page.url,title:page.title || page.url})),
       topLinkedPages:pages.map((page:any)=>({url:page.url,title:page.title || page.url,inbound:page.inboundInternalLinks || 0})).filter((page:any)=>page.inbound>0).sort((a:any,b:any)=>b.inbound-a.inbound).slice(0,5)
     };
+    const aiAccessRatio=aiCrawlers.length?aiCrawlers.filter(c=>c.status!=="blocked").length/aiCrawlers.length:1;
+    const parsedPages=pages.filter((p:any)=>p.parsedContent);
+    for(const page of pages){
+      if(page.parsedContent){const sc=pageScores(page,aiAccessRatio,llmsTxt.found);page.scores={seo:sc.seo,geo:sc.geo,aeo:sc.aeo};page.geoGaps=sc.gaps;}
+      else{page.scores=null;page.geoGaps=[];}
+      delete page.parsedContent;
+    }
+    const avg=(key:string)=>parsedPages.length?Math.round(parsedPages.reduce((sum:any,p:any)=>sum+(p.scores?.[key]||0),0)/parsedPages.length):null;
+    const siteScores={seo:avg("seo"),geo:avg("geo"),aeo:avg("aeo")};
+    const structuredDataTypes=[...new Set(parsedPages.flatMap((p:any)=>p.geo?.structuredData?.jsonLdTypes||[]))].slice(0,30);
+    const recommendations:any[]=[];
+    const rec=(id:string,category:string,priority:string,title:string,evidence:string,impact:string,effort:string,repair:string,affectedPages:number)=>{
+      if(affectedPages>0||category==="GEO"&&id==="llms-txt"||id==="ai-crawlers-blocked")recommendations.push({id,category,priority,title,evidence,impact,effort,repair,affectedPages});
+    };
+    const count=(fn:(p:any)=>boolean)=>parsedPages.filter(fn).length;
+    const blockedBots=aiCrawlers.filter(c=>c.status==="blocked").map(c=>c.bot);
+    rec("ai-crawlers-blocked","GEO","High","Review AI crawler access in robots.txt",blockedBots.length?`Blocked for root path: ${blockedBots.join(", ")}`:"No listed AI crawler is blocked for the root path.","Blocked crawlers cannot fetch pages for their AI/search features; allowing them is a business choice, not a ranking guarantee.","Low","manual",blockedBots.length?parsedPages.length:0);
+    rec("missing-structured-data","GEO","High","Add JSON-LD structured data",`${count(p=>!(p.geo?.structuredData?.jsonLdTypes?.length))} of ${parsedPages.length} parsed page(s) have no JSON-LD types.`,"Helps search and AI systems identify page type and entities.","Medium","future-adapter",count(p=>!(p.geo?.structuredData?.jsonLdTypes?.length)));
+    rec("invalid-jsonld","GEO","High","Fix invalid JSON-LD",`${count(p=>(p.geo?.structuredData?.invalidJsonLd||0)>0)} page(s) contain JSON-LD that could not be parsed.`,"Invalid structured data is ignored by parsers.","Low","manual",count(p=>(p.geo?.structuredData?.invalidJsonLd||0)>0));
+    rec("missing-entity-schema","GEO","Medium","Add Organization/Person entity schema",structuredDataTypes.length?`Types found site-wide: ${structuredDataTypes.join(", ")}`:"No structured data types found site-wide.","Clarifies who publishes the site (entity signal).","Medium","future-adapter",parsedPages.some(p=>(p.geo?.structuredData?.jsonLdTypes||[]).some((t:string)=>ENTITY_TYPES.includes(t)))?0:parsedPages.length);
+    rec("missing-faq","AEO","Medium","Add question-answer / FAQ content where genuinely useful",`${count(p=>!p.geo?.faqContent)} of ${parsedPages.length} page(s) show no FAQ or question-answer signals.`,"Direct answers are easier for answer engines to extract and quote.","Medium","manual",count(p=>!p.geo?.faqContent));
+    rec("question-headings","AEO","Medium","Use question-style headings with direct answers",`${count(p=>!(p.geo?.questionHeadings?.length))} page(s) have no question-style headings.`,"Matches how users ask AI assistants and search engines.","Low","manual",count(p=>!(p.geo?.questionHeadings?.length)));
+    rec("thin-content","SEO","Medium","Expand thin pages with useful depth",`${count(p=>(p.geo?.wordCount||0)<300)} page(s) have under 300 visible words.`,"Very thin pages give search/AI systems little to rank or cite.","High","manual",count(p=>(p.geo?.wordCount||0)<300));
+    rec("author-date","GEO","Medium","Add author and publish/update dates",`${count(p=>!p.geo?.author&&!p.geo?.datePublished&&!p.geo?.dateModified)} page(s) have no author/date signals.`,"Supports freshness and accountability signals (E-E-A-T style evidence).","Low","future-adapter",count(p=>!p.geo?.author&&!p.geo?.datePublished&&!p.geo?.dateModified));
+    rec("citations","GEO","Low","Cite authoritative sources with outbound links",`${count(p=>!p.geo?.externalLinks)} page(s) have no outbound links.`,"Citations support verifiability of claims.","Low","manual",count(p=>!p.geo?.externalLinks));
+    rec("open-graph","SEO","Low","Complete Open Graph / social tags",`${count(p=>Object.values(p.geo?.openGraph||{}).filter(Boolean).length<3)} page(s) have incomplete Open Graph tags.`,"Improves link previews when pages are shared.","Low","future-adapter",count(p=>Object.values(p.geo?.openGraph||{}).filter(Boolean).length<3));
+    rec("lang-viewport","SEO","Medium","Add html lang and viewport meta",`${count(p=>!p.geo?.lang||!p.geo?.viewport)} page(s) miss lang and/or viewport.`,"Basic accessibility, language and mobile signals.","Low","future-adapter",count(p=>!p.geo?.lang||!p.geo?.viewport));
+    rec("title-description","SEO","High","Fix missing/weak titles and descriptions",`${count(p=>!p.title||!p.description)} page(s) miss a title or meta description.`,"Titles/descriptions are core search snippet signals.","Low","wordpress-title-description",count(p=>!p.title||!p.description));
+    rec("llms-txt","GEO","Low","Consider adding llms.txt (optional, experimental)",llmsTxt.found?`llms.txt found (HTTP ${llmsTxt.status}, ${llmsTxt.characters} characters).`:`No llms.txt found (HTTP ${llmsTxt.status||"fetch failed"}).`,"Some AI tools may read it; it is not a standard ranking factor and guarantees nothing.","Low","manual",llmsTxt.found?0:parsedPages.length);
+    const prio:any={High:0,Medium:1,Low:2};
+    recommendations.sort((a,b)=>prio[a.priority]-prio[b.priority]||b.affectedPages-a.affectedPages);
+    const geoAeo={
+      scores:siteScores,aiCrawlers,llmsTxt,structuredDataTypes,
+      recommendations:recommendations.slice(0,15),
+      disclaimer:"GEO/AEO scores are transparent readiness signals from observable page evidence only. They do not guarantee Google ranking, AI-search inclusion, or citation by any AI system.",
+      scoringNote:"SEO/GEO/AEO scores are weighted 0–100 averages of parsed pages; weights are documented in functions/api/crawl.ts and README."
+    };
     const allChecks = pages.flatMap(p=>p.checks || []);
     const summary = {
       pagesCrawled:pages.length,
@@ -439,9 +634,10 @@ export const onRequestPost = async ({request}: PagesContext) => {
       warnings:allChecks.filter(c=>c.status==="warning").length,
       errors:allChecks.filter(c=>c.status==="error").length,
       brokenPages:brokenLinks.length,
-      totalChecks:allChecks.length
+      totalChecks:allChecks.length,
+      seoScore:siteScores.seo,geoScore:siteScores.geo,aeoScore:siteScores.aeo
     };
-    return Response.json({url:origin,scannedAt:new Date().toISOString(),limit,summary,pages,brokenLinks,linkAnalysis,indexability,hasMore:queue.length>0,note:"Crawls same-origin HTML links only. Maximum 50 pages per run. This is a technical audit, not a ranking prediction."},{headers:{"Cache-Control":"no-store"}});
+    return Response.json({url:origin,scannedAt:new Date().toISOString(),limit,summary,pages,brokenLinks,linkAnalysis,indexability,geoAeo,hasMore:queue.length>0,note:"Crawls same-origin HTML links only. Maximum 50 pages per run. This is a technical audit, not a ranking prediction."},{headers:{"Cache-Control":"no-store"}});
   } catch(e) {
     return Response.json({error:e instanceof Error?e.message:"Crawler failed."},{status:400});
   }

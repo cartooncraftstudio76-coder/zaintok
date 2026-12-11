@@ -59,3 +59,34 @@ Register and rotate responses always return the canonical handshake endpoint fro
 The plugin derives the queue endpoint by replacing `/handshake` with `/queue`. Queue actions are `heartbeat`, `status`, `poll` and `ack`, each HMAC-signed by the plugin. The dashboard uses the admin-key-protected `/api/repairs` endpoint to register websites, rotate site secrets, create previews, read queue results, load per-website repair history (latest 50 jobs, before/after values and backup IDs), issue approval tokens and queue approved apply or rollback jobs. Rollback always starts from a read-only rollback preview and needs approval of that exact preview.
 
 Zaintok is a multi-tenant SaaS for any user and any public website. Audit/crawl is platform-neutral. Repair is adapter-based: WordPress is the first adapter, and other platforms (for example Shopify, Wix, GitHub/custom sites) require their own authenticated adapter before Zaintok can apply changes there. A repair must never be applied to a website without that website owner's approval.
+
+## SEO / GEO / AEO audit
+
+The crawl (`POST /api/crawl`) also extracts, per parsed page: html `lang`, viewport,
+Open Graph and Twitter/X tags, JSON-LD structured data types (including `@graph`,
+with invalid blocks counted), microdata/RDFa presence, author and publish/modify
+date signals, visible word count, heading hierarchy, question-style headings,
+FAQ-like content/schema, list/table presence, and outbound citation links/domains.
+Site-level checks parse robots.txt rules for AI crawlers (GPTBot, OAI-SearchBot,
+ChatGPT-User, ClaudeBot, Claude-Web, PerplexityBot, Google-Extended, CCBot,
+Bytespider) as allowed/blocked/unspecified, and check for an optional,
+experimental `/llms.txt`.
+
+Transparent 0–100 readiness scores (site score = average of parsed pages):
+
+- **SEO**: title 15, description 15, H1 10, canonical 10, indexable 10, HTTPS 5,
+  lang 5, viewport 5, Open Graph 5, image ALT 5, outbound internal links 5,
+  inbound internal links 5.
+- **GEO**: structured data 15, entity/organization schema 10, relevant schema 10,
+  author/date 10, citations 10, content depth 10, question/answer headings 10,
+  OG/social metadata 10, lang/viewport 5, AI crawler access 5, llms.txt 5.
+- **AEO**: question headings 20, FAQ content/schema 20, answer schema
+  (FAQPage/QAPage/HowTo) 15, content depth 15, structured data 10,
+  author/date 10, lists/tables 5, citations 5.
+
+Recommendations are generated only from actual crawl findings, each with evidence,
+impact/effort, and whether Zaintok can repair it now (title/description via the
+WordPress adapter, after preview + approval), later via a future adapter, or only
+manually. GEO/AEO scores are readiness signals only: they do not guarantee Google
+ranking, AI-search inclusion, or citation by any AI system. llms.txt is an
+optional experimental convention, not a ranking factor.

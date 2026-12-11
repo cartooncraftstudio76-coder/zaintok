@@ -89,3 +89,62 @@ describe("Zaintok crawler", () => {
     expect(data.pages[0].checks.some((check: any) => check.id === "broken-internal")).toBe(true);
   });
 });
+
+describe("Zaintok GEO/AEO audit", () => {
+  it("extracts structured data, social tags, AI crawler rules and llms.txt", async () => {
+    const words = Array.from({length: 650}, (_, i) => "useful" + i).join(" ");
+    const page = `<!doctype html><html lang="en"><head><title>Complete Guide To Writing Tools</title>
+      <meta name="description" content="A complete guide to writing tools with answers, examples and sources for readers.">
+      <meta name="viewport" content="width=device-width, initial-scale=1">
+      <meta property="og:title" content="Guide"><meta property="og:description" content="Desc">
+      <meta property="og:image" content="https://example.com/i.png"><meta property="og:type" content="article">
+      <meta property="og:url" content="https://example.com/">
+      <meta name="twitter:card" content="summary"><meta name="twitter:title" content="Guide">
+      <meta name="author" content="Jane Writer"><meta property="article:published_time" content="2026-12-01">
+      <link rel="canonical" href="https://example.com/">
+      <script type="application/ld+json">{"@context":"https://schema.org","@graph":[{"@type":"Organization","name":"Example"},{"@type":"FAQPage","mainEntity":[]},{"@type":"Article","author":{"@type":"Person","name":"Jane Writer"},"datePublished":"2026-12-01"}]}</script>
+      </head><body><h1>Writing Tools Guide</h1><h2>What is a word counter?</h2><p>It counts words.</p>
+      <h2>How do I use it?</h2><ul><li>Step one</li></ul><p>${words}</p>
+      <a href="https://www.wikipedia.org/wiki/Writing">Source</a>
+      <a href="https://developer.mozilla.org/">Reference</a>
+      <a href="https://www.w3.org/">Standard</a></body></html>`;
+    const data = await crawl("https://example.com/", {
+      "https://example.com/": () => response(page),
+      "https://example.com/robots.txt": () => response("User-agent: GPTBot\nDisallow: /\n\nUser-agent: *\nAllow: /\nSitemap: https://example.com/sitemap.xml", {headers:{"content-type":"text/plain"}}),
+      "https://example.com/llms.txt": () => response("# Example\n> Guide for AI tools", {headers:{"content-type":"text/plain"}}),
+    });
+    const p = data.pages[0];
+    expect(p.geo.lang).toBe("en");
+    expect(p.geo.viewport).toBe(true);
+    expect(p.geo.structuredData.jsonLdTypes).toContain("Organization");
+    expect(p.geo.structuredData.jsonLdTypes).toContain("FAQPage");
+    expect(p.geo.questionHeadings.length).toBeGreaterThanOrEqual(2);
+    expect(p.geo.faqContent).toBe(true);
+    expect(p.geo.externalLinks).toBe(3);
+    expect(p.scores.geo).toBeGreaterThan(70);
+    expect(p.scores.aeo).toBeGreaterThan(70);
+    expect(data.geoAeo.aiCrawlers.find((c:any)=>c.bot==="GPTBot").status).toBe("blocked");
+    expect(data.geoAeo.aiCrawlers.find((c:any)=>c.bot==="ClaudeBot").status).toBe("allowed");
+    expect(data.geoAeo.llmsTxt.found).toBe(true);
+    expect(data.geoAeo.recommendations.some((r:any)=>r.id==="ai-crawlers-blocked")).toBe(true);
+    expect(data.summary.geoScore).toBe(p.scores.geo);
+  });
+
+  it("reports GEO/AEO gaps and survives invalid JSON-LD", async () => {
+    const page = `<!doctype html><html><head><title>Short Page</title>
+      <script type="application/ld+json">{not valid json</script></head>
+      <body><h1>Short</h1><p>Very little content here.</p></body></html>`;
+    const data = await crawl("https://example.com/", {
+      "https://example.com/": () => response(page),
+    });
+    const p = data.pages[0];
+    expect(p.geo.structuredData.invalidJsonLd).toBe(1);
+    expect(p.geoGaps.join(" ")).toContain("No JSON-LD");
+    expect(p.scores.geo).toBeLessThan(40);
+    expect(data.geoAeo.llmsTxt.found).toBe(false);
+    expect(data.geoAeo.aiCrawlers.every((c:any)=>c.status==="unspecified")).toBe(true);
+    expect(data.geoAeo.recommendations.some((r:any)=>r.id==="invalid-jsonld")).toBe(true);
+    expect(data.geoAeo.recommendations.some((r:any)=>r.id==="missing-faq")).toBe(true);
+    expect(data.geoAeo.disclaimer).toContain("do not guarantee");
+  });
+});
