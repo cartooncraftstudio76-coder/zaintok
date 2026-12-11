@@ -25,12 +25,12 @@ function env() {
   } as any;
 }
 
-async function signedHeaders(action = "", jobId = "") {
+async function signedHeaders(action = "", jobId = "", secret = SECRET, site = SITE) {
   const timestamp = String(Math.floor(Date.now() / 1000));
-  const signed = action ? `${timestamp}\n${SITE}\n${action}\n${jobId}` : `${timestamp}\n${SITE}`;
-  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(SECRET), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const signed = action ? `${timestamp}\n${site}\n${action}\n${jobId}` : `${timestamp}\n${site}`;
+  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
   const signature = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(signed));
-  const secretDigest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(SECRET));
+  const secretDigest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(secret));
   const hex = (buffer: ArrayBuffer) => [...new Uint8Array(buffer)].map((b) => b.toString(16).padStart(2, "0")).join("");
   return {
     "content-type": "application/json",
@@ -40,9 +40,9 @@ async function signedHeaders(action = "", jobId = "") {
   };
 }
 
-async function post(handler: any, path: string, body: any, headers: Record<string, string>, environment: any) {
+async function post(handler: any, path: string, body: any, headers: Record<string, string>, environment: any, origin = "https://zaintok.test") {
   const response = await handler({
-    request: new Request(`https://zaintok.test${path}`, { method: "POST", headers, body: JSON.stringify(body) }),
+    request: new Request(`${origin}${path}`, { method: "POST", headers, body: JSON.stringify(body) }),
     env: environment,
   });
   return { status: response.status, data: await response.json() as any };
@@ -123,10 +123,13 @@ describe("WordPress repair queue", () => {
     const environment = { ...env(), REPAIR_SIGNING_SECRET: "master-repair-signing-secret-at-least-32-chars" };
     const otherSite = "https://another-customer.example";
     const adminHeaders = { "content-type": "application/json", "X-Zaintok-Admin-Key": ADMIN };
-    const registered = await post(repairs, "/api/repairs", { action: "register-site", site_url: otherSite }, adminHeaders, environment);
+    const registered = await post(repairs, "/api/repairs", { action: "register-site", site_url: otherSite }, adminHeaders, environment, "https://5a0cf2cc.zaintok.pages.dev");
     expect(registered.data.ok).toBe(true);
     expect(registered.data.site_secret).toHaveLength(64);
     expect(registered.data.site_secret).not.toBe(SECRET);
+    // Canonical production endpoint, never the preview deployment origin.
+    expect(registered.data.handshake_endpoint).toBe("https://zaintok.pages.dev/api/wordpress/agent/handshake");
+    expect(registered.data.secret_version).toBe(1);
 
     const timestamp = String(Math.floor(Date.now() / 1000));
     const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(registered.data.site_secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
@@ -140,6 +143,58 @@ describe("WordPress repair queue", () => {
       "X-Zaintok-Key-Id": hex(secretDigest).slice(0, 24),
     }, environment);
     expect(hello.data.ok).toBe(true);
+  });
+
+  it("rotates a site secret, invalidating the old secret", async () => {
+    const environment = { ...env(), REPAIR_SIGNING_SECRET: "master-repair-signing-secret-at-least-32-chars" };
+    const site = "https://rotate-me.example";
+    const adminHeaders = { "content-type": "application/json", "X-Zaintok-Admin-Key": ADMIN };
+    const previewOrigin = "https://5a0cf2cc.zaintok.pages.dev";
+
+    // Rotating an unregistered website is a clear error.
+    const unregistered = await post(repairs, "/api/repairs", { action: "rotate-site-secret", site_url: site }, adminHeaders, environment, previewOrigin);
+    expect(unregistered.status).toBe(404);
+    expect(unregistered.data.error).toContain("not registered");
+
+    const registered = await post(repairs, "/api/repairs", { action: "register-site", site_url: site }, adminHeaders, environment, previewOrigin);
+    const oldSecret = registered.data.site_secret;
+    expect(registered.data.secret_version).toBe(1);
+
+    // Simulate a site registered before rotation existed (no secretVersion):
+    // its current version-1 secret must keep working.
+    const kv = environment.WP_REPAIR_QUEUE as MemoryKV;
+    for (const [key, value] of kv.values) {
+      if (key.startsWith("registered-site:")) {
+        const record = JSON.parse(value);
+        delete record.secretVersion;
+        kv.values.set(key, JSON.stringify(record));
+      }
+    }
+    const before = await post(handshake, "/api/wordpress/agent/handshake", { site_url: site }, await signedHeaders("", "", oldSecret, site), environment);
+    expect(before.data.ok).toBe(true);
+
+    const rotated = await post(repairs, "/api/repairs", { action: "rotate-site-secret", site_url: site }, adminHeaders, environment, previewOrigin);
+    expect(rotated.data.ok).toBe(true);
+    expect(rotated.data.secret_version).toBe(2);
+    expect(rotated.data.site_secret).toHaveLength(64);
+    expect(rotated.data.site_secret).not.toBe(oldSecret);
+    expect(rotated.data.handshake_endpoint).toBe("https://zaintok.pages.dev/api/wordpress/agent/handshake");
+
+    // Old secret fails, new secret succeeds.
+    const oldHello = await post(handshake, "/api/wordpress/agent/handshake", { site_url: site }, await signedHeaders("", "", oldSecret, site), environment);
+    expect(oldHello.status).toBe(401);
+    const newHello = await post(handshake, "/api/wordpress/agent/handshake", { site_url: site }, await signedHeaders("", "", rotated.data.site_secret, site), environment);
+    expect(newHello.data.ok).toBe(true);
+
+    // Re-registering must not resurrect the rotated-out secret.
+    const reregistered = await post(repairs, "/api/repairs", { action: "register-site", site_url: site }, adminHeaders, environment, previewOrigin);
+    expect(reregistered.data.secret_version).toBe(2);
+    expect(reregistered.data.site_secret).toBe(rotated.data.site_secret);
+
+    // PUBLIC_APP_URL overrides the canonical endpoint when valid.
+    const customEnv = { ...environment, PUBLIC_APP_URL: "https://app.zaintok.example/" };
+    const custom = await post(repairs, "/api/repairs", { action: "register-site", site_url: "https://custom.example" }, adminHeaders, customEnv, previewOrigin);
+    expect(custom.data.handshake_endpoint).toBe("https://app.zaintok.example/api/wordpress/agent/handshake");
   });
 
   it("rejects an unsigned queue request", async () => {

@@ -1,6 +1,7 @@
 import {
-  constantTimeEqual, expectedSiteSecret, getJob, hashApprovalToken, json, listJobs, newApprovalToken,
-  normalizeSiteUrl, publicJob, requireQueue, saveJob, siteKey, verifyAdmin,
+  canonicalHandshakeEndpoint, constantTimeEqual, derivedSiteSecret, expectedSiteSecret, getJob,
+  getRegisteredSite, hashApprovalToken, json, listJobs, newApprovalToken, normalizeSiteUrl,
+  publicJob, requireQueue, saveJob, saveRegisteredSite, secretVersionOf, siteKey, verifyAdmin,
   type RepairEnv, type RepairJob,
 } from "../_lib/repair-queue";
 
@@ -55,16 +56,48 @@ export const onRequestPost = async ({ request, env }: { request: Request; env: R
     const action = body.action || "";
 
     if (action === "register-site") {
+      const existing = await getRegisteredSite(env, siteUrl);
+      const secretVersion = secretVersionOf(existing);
       const secret = await expectedSiteSecret(env, siteUrl);
       if (!secret) return json({ ok: false, error: "Set REPAIR_SIGNING_SECRET (32+ characters) for multi-site mode, or the legacy WP_AGENT_SECRET + WP_SITE_URL pair for the first test site." }, 503);
-      const registeredAt = new Date().toISOString();
-      await requireQueue(env).put(`registered-site:${await siteKey(siteUrl)}`, JSON.stringify({ siteUrl, registeredAt, platform: "wordpress" }));
+      // Re-registering must preserve the current secret version, otherwise it
+      // would silently resurrect a rotated-out secret.
+      if (!existing) {
+        await saveRegisteredSite(env, {
+          siteUrl, registeredAt: new Date().toISOString(), platform: "wordpress", secretVersion: 1,
+        });
+      }
       return json({
         ok: true,
         site_url: siteUrl,
-        handshake_endpoint: `${new URL(request.url).origin}/api/wordpress/agent/handshake`,
+        handshake_endpoint: canonicalHandshakeEndpoint(env),
         site_secret: secret,
+        secret_version: secretVersion,
         message: "Site registered. Paste this site secret into the Zaintok plugin on that website only. Do not share it with another website.",
+      });
+    }
+
+    if (action === "rotate-site-secret") {
+      const existing = await getRegisteredSite(env, siteUrl);
+      if (!existing) {
+        return json({ ok: false, error: "This website is not registered yet. Register the website first, then rotate its secret." }, 404);
+      }
+      const secretVersion = secretVersionOf(existing) + 1;
+      const secret = await derivedSiteSecret(env, siteUrl, secretVersion);
+      if (!secret) {
+        return json({ ok: false, error: "Secret rotation requires REPAIR_SIGNING_SECRET (32+ characters) on the server." }, 503);
+      }
+      const rotated: typeof existing = {
+        ...existing, siteUrl, secretVersion, secretRotatedAt: new Date().toISOString(),
+      };
+      await saveRegisteredSite(env, rotated);
+      return json({
+        ok: true,
+        site_url: siteUrl,
+        handshake_endpoint: canonicalHandshakeEndpoint(env),
+        site_secret: secret,
+        secret_version: secretVersion,
+        message: "Site secret rotated. The old secret no longer works. Paste this new secret into the Zaintok plugin on that website now, then test the connection. Do not share it.",
       });
     }
 

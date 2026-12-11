@@ -172,6 +172,7 @@ export default function App() {
   const [repairNotice, setRepairNotice] = useState('')
   const [repairSiteSecret, setRepairSiteSecret] = useState('')
   const [repairHandshakeEndpoint, setRepairHandshakeEndpoint] = useState('')
+  const [repairSecretVersion, setRepairSecretVersion] = useState<number | null>(null)
   async function repairRequest(payload:any) {
     if (!repairAdminKey.trim()) throw new Error('Enter the private INTEGRATION_ADMIN_KEY first.')
     const response = await fetch('/api/repairs', {method:'POST',headers:{'Content-Type':'application/json','X-Zaintok-Admin-Key':repairAdminKey},body:JSON.stringify({site_url:repairSiteUrl,...payload})})
@@ -183,8 +184,15 @@ export default function App() {
   async function registerRepairSite() {
     if (!repairSiteUrl.trim()) { setRepairNotice('Enter the website URL first.'); return }
     setRepairBusy('register'); setRepairNotice('')
-    try { const data = await repairRequest({action:'register-site'}); setRepairSiteSecret(data.site_secret); setRepairHandshakeEndpoint(data.handshake_endpoint); if (!repairTarget) setRepairTarget(repairSiteUrl.replace(/\/$/,'') + '/'); setRepairNotice(data.message) }
+    try { const data = await repairRequest({action:'register-site'}); setRepairSiteSecret(data.site_secret); setRepairHandshakeEndpoint(data.handshake_endpoint); setRepairSecretVersion(data.secret_version ?? null); if (!repairTarget) setRepairTarget(repairSiteUrl.replace(/\/$/,'') + '/'); setRepairNotice(data.message) }
     catch (error:any) { setRepairNotice(error.message || 'Website could not be registered.') } finally { setRepairBusy('') }
+  }
+  async function rotateRepairSiteSecret() {
+    if (!repairSiteUrl.trim()) { setRepairNotice('Enter the website URL first.'); return }
+    if (!window.confirm('Rotate this website secret?\n\nThe old secret will stop working immediately. You must paste the new secret into the Zaintok plugin on this website right away, or the plugin cannot connect.')) return
+    setRepairBusy('rotate'); setRepairNotice('')
+    try { const data = await repairRequest({action:'rotate-site-secret'}); setRepairSiteSecret(data.site_secret); setRepairHandshakeEndpoint(data.handshake_endpoint); setRepairSecretVersion(data.secret_version ?? null); setRepairNotice(data.message) }
+    catch (error:any) { setRepairNotice(error.message || 'Site secret could not be rotated.') } finally { setRepairBusy('') }
   }
   async function prepareRepairPreview() {
     setRepairBusy('preview'); setRepairApprovalToken(''); setRepairNotice('')
@@ -516,12 +524,13 @@ export default function App() {
           </div>
           <div style={{display:'flex',gap:8,flexWrap:'wrap',marginTop:14}}>
             <button disabled={repairBusy==='register'} onClick={registerRepairSite}>{repairBusy==='register'?'Registering…':'Register website'}</button>
+            <button disabled={repairBusy==='rotate'} onClick={rotateRepairSiteSecret}>{repairBusy==='rotate'?'Rotating…':'Rotate site secret'}</button>
             <button disabled={repairBusy==='preview'} onClick={prepareRepairPreview}>{repairBusy==='preview'?'Preparing…':'Prepare preview'}</button>
             <button disabled={!repairJob || repairBusy==='check'} onClick={checkRepairQueue}>{repairBusy==='check'?'Checking…':'Check queue result'}</button>
             <button disabled={!repairApprovalToken || repairBusy==='approve'} onClick={approveRepair}>{repairBusy==='approve'?'Approving…':'Approve & queue repair'}</button>
           </div>
           {repairNotice && <div className="notice" style={{marginTop:12}}>{repairNotice}</div>}
-          {repairSiteSecret && <div className="finding-detail" style={{marginTop:12}}><h4>Plugin connection for this website only</h4><p>Handshake endpoint</p><code style={{overflowWrap:'anywhere'}}>{repairHandshakeEndpoint}</code><p style={{marginTop:10}}>Site secret</p><code style={{overflowWrap:'anywhere'}}>{repairSiteSecret}</code><p className="diagnosis-note">Paste these into the Zaintok plugin settings on this website. Every website gets a different secret.</p></div>}
+          {repairSiteSecret && <div className="finding-detail" style={{marginTop:12}}><h4>Plugin connection for this website only</h4><p>Handshake endpoint</p><code style={{overflowWrap:'anywhere'}}>{repairHandshakeEndpoint}</code><p style={{marginTop:10}}>Site secret{repairSecretVersion ? ` (version ${repairSecretVersion})` : ''}</p><code style={{overflowWrap:'anywhere'}}>{repairSiteSecret}</code><p className="diagnosis-note">Paste these into the Zaintok plugin settings on this website. Every website gets a different secret. Never share this secret in chat or screenshots. Rotating the secret makes the old one stop working immediately.</p></div>}
           {repairJob && <div className="finding-detail" style={{marginTop:14}}><h4>{repairJob.action} job · {repairJob.status}</h4><p>{repairJob.target}</p>
             {repairJob.result?.current && <div className="diagnosis-grid"><div><small>CURRENT TITLE</small><p>{repairJob.result.current.title || 'Empty'}</p><small>CURRENT DESCRIPTION</small><p>{repairJob.result.current.description || 'Empty'}</p></div><div><small>PROPOSED TITLE</small><p>{repairJob.result.proposed?.title || repairJob.title || '—'}</p><small>PROPOSED DESCRIPTION</small><p>{repairJob.result.proposed?.description || repairJob.description || '—'}</p></div></div>}
             {repairJob.result?.message && <p className="diagnosis-note">{repairJob.result.message}</p>}

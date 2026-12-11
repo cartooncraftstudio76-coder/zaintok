@@ -27,6 +27,35 @@ export interface RepairEnv {
   WP_SITE_URL?: string;
   REPAIR_SIGNING_SECRET?: string;
   INTEGRATION_ADMIN_KEY?: string;
+  PUBLIC_APP_URL?: string;
+}
+
+export interface RegisteredSite {
+  siteUrl: string;
+  registeredAt: string;
+  platform: string;
+  // Absent on sites registered before rotation existed; treated as version 1
+  // so their already-installed plugin secret keeps working until rotated.
+  secretVersion?: number;
+  secretRotatedAt?: string;
+}
+
+export const DEFAULT_PUBLIC_APP_URL = "https://zaintok.pages.dev";
+
+// The handshake endpoint handed to a website plugin must always be the
+// canonical production app URL, never the origin of the dashboard request
+// (which may be a Cloudflare preview deployment URL).
+export function canonicalHandshakeEndpoint(env: RepairEnv): string {
+  let base = DEFAULT_PUBLIC_APP_URL;
+  const configured = typeof env.PUBLIC_APP_URL === "string" ? env.PUBLIC_APP_URL.trim() : "";
+  if (configured) {
+    try {
+      const url = new URL(configured);
+      const localHttp = url.protocol === "http:" && ["localhost", "127.0.0.1"].includes(url.hostname);
+      if ((url.protocol === "https:" || localHttp) && !url.username && !url.password) base = url.origin;
+    } catch { /* Invalid PUBLIC_APP_URL falls back to the production default. */ }
+  }
+  return `${base}/api/wordpress/agent/handshake`;
 }
 
 export interface KVNamespace {
@@ -102,12 +131,60 @@ export async function verifyAgentRequest(
   return null;
 }
 
+export function secretVersionOf(site: RegisteredSite | null): number {
+  const version = site?.secretVersion;
+  return typeof version === "number" && Number.isInteger(version) && version >= 1 ? version : 1;
+}
+
+export async function registeredSiteKey(siteUrl: string): Promise<string> {
+  return `registered-site:${await siteKey(siteUrl)}`;
+}
+
+// Returns null when the site is not registered (or KV is unavailable).
+// Throws on a corrupt record so authentication fails closed instead of
+// silently falling back to an older secret.
+export async function getRegisteredSite(env: RepairEnv, siteUrl: string): Promise<RegisteredSite | null> {
+  if (!env.WP_REPAIR_QUEUE) return null;
+  const raw = await env.WP_REPAIR_QUEUE.get(await registeredSiteKey(siteUrl));
+  if (!raw) return null;
+  const parsed = JSON.parse(raw) as RegisteredSite;
+  if (!parsed || typeof parsed !== "object") throw new Error("Registered site record is corrupt.");
+  return parsed;
+}
+
+export async function saveRegisteredSite(env: RepairEnv, site: RegisteredSite): Promise<void> {
+  await requireQueue(env).put(await registeredSiteKey(site.siteUrl), JSON.stringify(site));
+}
+
+function hasMasterSecret(env: RepairEnv): boolean {
+  return Boolean(env.REPAIR_SIGNING_SECRET && env.REPAIR_SIGNING_SECRET.length >= 32);
+}
+
+// Version 1 keeps the original derivation label so existing plugins keep
+// working; every rotation derives from a new label, invalidating the old
+// secret immediately once the KV record is updated.
+export async function derivedSiteSecret(env: RepairEnv, siteUrl: string, version: number): Promise<string | null> {
+  if (!hasMasterSecret(env)) return null;
+  return hmacHex(env.REPAIR_SIGNING_SECRET as string, `zaintok-site-secret:v${version}:${siteUrl}`);
+}
+
 export async function expectedSiteSecret(env: RepairEnv, siteUrl: string): Promise<string | null> {
-  // Multi-tenant SaaS mode: every registered website gets its own derived
-  // secret, so one site's plugin secret cannot authenticate another site.
-  if (env.REPAIR_SIGNING_SECRET && env.REPAIR_SIGNING_SECRET.length >= 32) {
-    return hmacHex(env.REPAIR_SIGNING_SECRET, `zaintok-site-secret:v1:${siteUrl}`);
+  let registered: RegisteredSite | null = null;
+  try {
+    registered = await getRegisteredSite(env, siteUrl);
+  } catch {
+    return null; // Corrupt registration record: fail closed, no fallback secret.
   }
+  const version = secretVersionOf(registered);
+
+  // Multi-tenant SaaS mode: every registered website gets its own derived
+  // secret at its current version, so one site's plugin secret cannot
+  // authenticate another site and a rotated-out secret stops working.
+  if (hasMasterSecret(env)) {
+    return derivedSiteSecret(env, siteUrl, version);
+  }
+  // A rotated site must never fall back to the legacy shared secret.
+  if (registered && version > 1) return null;
   // Legacy single-site test mode for the first Writebench connection.
   if (env.WP_AGENT_SECRET && env.WP_AGENT_SECRET.length >= 32 && env.WP_SITE_URL) {
     try {

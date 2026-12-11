@@ -50,9 +50,12 @@ Cloudflare Pages must provide the `WP_REPAIR_QUEUE` KV binding and these server-
 - `REPAIR_SIGNING_SECRET` (at least 32 characters; master secret used server-side to derive a different plugin secret for every registered website)
 - Optional legacy test pair: `WP_AGENT_SECRET` + `WP_SITE_URL` for the first Writebench connection only
 - `INTEGRATION_ADMIN_KEY` (protects the repair admin API)
+- Optional `PUBLIC_APP_URL` (canonical public app origin, e.g. `https://zaintok.pages.dev`; defaults to `https://zaintok.pages.dev`)
 
-Plugin handshake endpoint: `/api/wordpress/agent/handshake`
+Plugin handshake endpoint: `https://zaintok.pages.dev/api/wordpress/agent/handshake`
 
-The plugin derives the queue endpoint by replacing `/handshake` with `/queue`. Queue actions are `heartbeat`, `status`, `poll` and `ack`, each HMAC-signed by the plugin. The dashboard uses the admin-key-protected `/api/repairs` endpoint to create previews, read queue results, issue approval tokens and queue approved apply or rollback jobs.
+Register and rotate responses always return the canonical handshake endpoint from `PUBLIC_APP_URL` (or the production default), never a Cloudflare preview deployment origin. Each registered website has a secret version stored in KV; sites registered before rotation existed are treated as version 1 and keep their current secret until rotated. The admin-protected `rotate-site-secret` action increments the version and returns a new secret once: the old secret stops working immediately, so paste the new secret into that website's plugin right away and never share it in chat or screenshots.
+
+The plugin derives the queue endpoint by replacing `/handshake` with `/queue`. Queue actions are `heartbeat`, `status`, `poll` and `ack`, each HMAC-signed by the plugin. The dashboard uses the admin-key-protected `/api/repairs` endpoint to register websites, rotate site secrets, create previews, read queue results, issue approval tokens and queue approved apply or rollback jobs.
 
 Zaintok is a multi-tenant SaaS for any user and any public website. Audit/crawl is platform-neutral. Repair is adapter-based: WordPress is the first adapter, and other platforms (for example Shopify, Wix, GitHub/custom sites) require their own authenticated adapter before Zaintok can apply changes there. A repair must never be applied to a website without that website owner's approval.
