@@ -121,3 +121,24 @@ The pack is preview-only: nothing is applied automatically. Static/GitHub
 sites need a future apply adapter (or the site owner) to put the files/tags in
 place after approval. The dashboard GEO & AEO view shows the pack with
 copy/download buttons (llms.txt, full pack as Markdown/JSON).
+
+### HTML repair adapter core
+
+`functions/_lib/html-repair.ts` is the pure transformer a GitHub/zip adapter
+will use to apply a pack to static `.html` files after approval:
+
+- `applyRepairPackToHtml(html, pagePack, sitePack?, options)` injects/replaces
+  canonical, Open Graph/Twitter meta (never duplicated), and marked JSON-LD
+  (`data-zaintok="repair-pack"` with a stable `data-zaintok-id`, so re-running
+  replaces Zaintok's own block — idempotent). Viewport/`lang` are added only
+  when missing. The owner's own schema/meta are never removed; invalid JSON-LD
+  is skipped. Missing `</head>` skips head changes with a reason instead of
+  corrupting the file. FAQ section injection is off by default, uses only
+  non-TODO approved answers, and adds FAQPage schema only with a visible FAQ.
+- `mapUrlToHtmlPaths(url, siteUrl)` maps URLs to candidate files
+  (`/` → `index.html`, `/blog` → `blog.html`/`blog/index.html`, …) and rejects
+  traversal, protocol-relative and external URLs.
+- `planHtmlRepair(files, pack)` matches pack pages to supplied files and
+  returns a preview-only per-file diff summary plus the `llms.txt` file plan
+  and unmatched pages/files. It writes nothing; the adapter shows the diff,
+  gets approval, commits/deploys, then re-crawls to verify.

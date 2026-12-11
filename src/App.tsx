@@ -195,6 +195,9 @@ function RepairPackSection({pack}:{pack:any}) {
     <div className="notice" style={{color:'#596681',background:'#f2f4ff',border:'1px solid #dfe4fb',borderRadius:8,padding:'10px 12px',lineHeight:1.6}}>
       {pack.applyNote}
     </div>
+    <div className="notice" style={{color:'#3d4a7a',background:'linear-gradient(100deg,rgba(57,123,255,.10),rgba(128,85,233,.12))',border:'1px solid #dfe4fb',borderRadius:8,padding:'10px 12px',lineHeight:1.6,marginTop:10}}>
+      <b>HTML websites:</b> static HTML sites (like BlagTool) can be repaired by a GitHub/zip adapter using Zaintok's HTML transformer — it maps each URL to its .html file, injects/replaces schema and Open Graph/Twitter tags without duplicating them, and never removes your own tags. Flow: preview diff first → your approval → commit/deploy → re-crawl to verify. FAQ sections are only added after you approve real answers.
+    </div>
     {pack.estimatedScores&&<div className="scan-summary">
       <div><b>{pack.currentScores?.seo ?? '—'} → {pack.estimatedScores.seo}/100</b><span>SEO score (estimate)</span></div>
       <div><b>{pack.currentScores?.geo ?? '—'} → {pack.estimatedScores.geo}/100</b><span>GEO readiness (estimate)</span></div>
