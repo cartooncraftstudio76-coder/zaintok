@@ -266,6 +266,22 @@ describe("Zaintok GEO/AEO repair pack", () => {
     expect(sd.route).toBe("auto-pack");
     expect(sd.count).toBe(3);
     expect(sd.impact).toContain("estimate");
+    // Repair routes are platform-neutral and accurate: title fixes are not
+    // WordPress-only, llms.txt is generated in the pack, and author/date is
+    // owner-supplied (pack TODO only, never invented).
+    const tl = pack.warningPlan.find((w:any)=>w.id==="title-length");
+    expect(tl.route).toBe("title-description");
+    expect(pack.warningPlan.some((w:any)=>w.route==="wordpress-title-description")).toBe(false);
+    const recRoute=(id:string)=>data.geoAeo.recommendations.find((r:any)=>r.id===id)?.repair;
+    expect(recRoute("llms-txt")).toBe("future-adapter");
+    expect(recRoute("author-date")).toBe("owner-supplied");
+    expect(recRoute("missing-structured-data")).toBe("future-adapter");
+    expect(recRoute("missing-entity-schema")).toBe("future-adapter");
+    expect(recRoute("open-graph")).toBe("future-adapter");
+    expect(recRoute("missing-faq")).toBe("manual");
+    expect(recRoute("question-headings")).toBe("manual");
+    expect(recRoute("thin-content")).toBe("manual");
+    expect(recRoute("citations")).toBe("manual");
     // Estimated scores improve and are labelled estimates.
     expect(pack.estimatedScores.geo).toBeGreaterThan(data.summary.geoScore);
     expect(pack.estimatedScores.aeo).toBeGreaterThan(data.summary.aeoScore);

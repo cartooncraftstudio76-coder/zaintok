@@ -188,7 +188,7 @@ function RepairPackSection({pack}:{pack:any}) {
     try{await navigator.clipboard.writeText(text);setCopied(label);setTimeout(()=>setCopied(''),2000);}
     catch{setCopied('Copy failed — select the code manually');}
   };
-  const routeLabel=(r:string)=>r==='auto-pack'?'In this repair pack':r==='wordpress-title-description'?'WordPress title/description repair (preview + approval)':r==='future-github-adapter'?'Future GitHub/static adapter':'Manual content / owner decision';
+  const routeLabel=(r:string)=>r==='auto-pack'?'In this repair pack':(r==='title-description'||r==='wordpress-title-description')?'Title/description repair (HTML/GitHub or WordPress adapter, preview + approval)':r==='future-github-adapter'?'Future GitHub/static adapter':'Manual content / owner decision';
   const btn={border:'1px solid #dfe4fb',background:'linear-gradient(100deg,#397bff,#8055e9)',color:'white',borderRadius:7,padding:'8px 12px',font:'600 10px DM Sans',cursor:'pointer'} as const;
   return <section className="panel" style={{marginTop:16,padding:18}}>
     <div className="panel-heading"><div><h3>GEO/AEO repair pack</h3><p>Generated from this crawl's evidence. Preview only — nothing has been applied to the website.</p></div><span className="workflow-badge">PREVIEW ONLY</span></div>
@@ -269,7 +269,7 @@ function GeoAeoView({result,onGoAudit}:{result:any;onGoAudit:()=>void}) {
     </div>
   </div>;
   const g=result.geoAeo;
-  const repairLabel=(r:string)=>r==='wordpress-title-description'?'Zaintok can repair via WordPress adapter (preview + approval)':r==='future-adapter'?'Included in the repair pack below as preview; static/GitHub apply adapter is next':'Manual content or site-owner decision';
+  const repairLabel=(r:string)=>(r==='title-description'||r==='wordpress-title-description')?'Title/description repair via HTML/GitHub or WordPress adapter (preview + approval)':r==='future-adapter'?'Included in the repair pack below as preview; static/GitHub apply adapter is next':r==='owner-supplied'?'Pack TODO only — owner must supply the real facts; Zaintok does not invent them':'Manual content or site-owner decision';
   return <div className="content">
     <div className="eyebrow"><Bot size={14}/> GEO &amp; AEO</div>
     <h1 style={{font:'800 27px Manrope',letterSpacing:'-1px',margin:'8px 0 5px'}}>GEO &amp; AEO readiness</h1>
