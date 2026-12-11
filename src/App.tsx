@@ -196,7 +196,7 @@ function GeoAeoView({result,onGoAudit}:{result:any;onGoAudit:()=>void}) {
       <div className="diagnosis-grid">
         {(g.aiCrawlers||[]).map((c:any)=><div key={c.bot}><small>{c.bot.toUpperCase()}</small><p><b>{c.status}</b> · {c.via}</p></div>)}
       </div>
-      <p className="scan-disclaimer" style={{marginTop:12}}>llms.txt: <b>{g.llmsTxt?.found?'Found':'Not found'}</b> (HTTP {g.llmsTxt?.status||'—'}{g.llmsTxt?.found?`, ${g.llmsTxt.characters} characters`:''}). {g.llmsTxt?.note}</p>
+      <p className="scan-disclaimer" style={{marginTop:12}}>llms.txt: <b>{g.llmsTxt?.valid?'Valid':'Not valid / not found'}</b> (HTTP {g.llmsTxt?.status||'—'}{g.llmsTxt?.characters?`, ${g.llmsTxt.characters} characters`:''}{g.llmsTxt?.contentType?`, ${g.llmsTxt.contentType}`:''}). {g.llmsTxt?.note}</p>
       <p className="scan-disclaimer">Structured data types found: {g.structuredDataTypes?.length?g.structuredDataTypes.join(', '):'None detected in this crawl.'}</p>
     </section>
     <section className="panel" style={{marginTop:16,padding:18}}>

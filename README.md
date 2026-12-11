@@ -70,7 +70,10 @@ FAQ-like content/schema, list/table presence, and outbound citation links/domain
 Site-level checks parse robots.txt rules for AI crawlers (GPTBot, OAI-SearchBot,
 ChatGPT-User, ClaudeBot, Claude-Web, PerplexityBot, Google-Extended, CCBot,
 Bytespider) as allowed/blocked/unspecified, and check for an optional,
-experimental `/llms.txt`.
+experimental `/llms.txt` (credited only when HTTP 200 returns valid
+plain-text/markdown; HTML/SPA fallbacks are reported invalid and earn no GEO
+points). AI-crawler and llms.txt recommendations are emitted only when a listed
+crawler is actually blocked or llms.txt is missing/invalid.
 
 Transparent 0–100 readiness scores (site score = average of parsed pages):
 

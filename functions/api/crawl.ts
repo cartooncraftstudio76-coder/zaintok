@@ -264,6 +264,22 @@ function parseAiCrawlerRules(robotsText:string){
     return{bot,status:blockedAll&&!allowedRoot?"blocked":"allowed",via:specific.length?"specific user-agent group":"* user-agent group"};
   });
 }
+function validateLlmsTxt(status:number,contentTypeHeader:string,text:string){
+  const contentType=(contentTypeHeader||"").split(";")[0].trim().toLowerCase();
+  const trimmed=text.trim();
+  const sample=trimmed.slice(0,10_000);
+  const htmlLike=/^<!doctype\s+html\b/i.test(sample)||/^<html\b/i.test(sample)||/<head\b[^>]*>/i.test(sample)||/<body\b[^>]*>/i.test(sample)||/<title\b[^>]*>/i.test(sample);
+  const htmlContentType=contentType==="text/html"||contentType==="application/xhtml+xml";
+  const plainContentType=["text/plain","text/markdown","text/x-markdown","application/octet-stream",""].includes(contentType);
+  const markdownLike=/^#{1,6}\s+\S/m.test(sample)||/^>\s+\S/m.test(sample)||/\[[^\]]+\]\(https?:\/\/[^)]+\)/.test(sample)||/^[-*]\s+\S/m.test(sample);
+  const reasonableSize=trimmed.length>=10&&text.length<=1_000_000;
+  const valid=status===200&&reasonableSize&&!htmlLike&&!htmlContentType&&plainContentType&&(contentType!==""||markdownLike);
+  let note="llms.txt is an optional, experimental convention. Its presence does not guarantee AI citation or ranking.";
+  if(status===200&&(htmlLike||htmlContentType))note="/llms.txt returned HTML instead of plain-text/markdown, likely an SPA/homepage fallback, so it is not counted as a valid llms.txt. "+note;
+  else if(status===200&&!valid)note="/llms.txt returned HTTP 200 but the content was not recognised as valid plain-text/markdown llms.txt, so it is not credited. "+note;
+  else if(valid)note="Valid plain-text/markdown llms.txt found. "+note;
+  return{found:valid,valid,contentType,characters:text.length,note};
+}
 // Score weights (documented, transparent): each score is out of 100.
 // SEO: title 15, description 15, H1 10, canonical 10, indexable 10, HTTPS 5,
 //      lang 5, viewport 5, Open Graph 5, image ALT 5, outbound internal 5, inbound internal 5.
@@ -276,7 +292,7 @@ const ENTITY_TYPES=["Organization","LocalBusiness","Person","WebSite","Brand"];
 const RELEVANT_TYPES=["Article","BlogPosting","NewsArticle","Product","FAQPage","QAPage","HowTo","Recipe","Event","Course","SoftwareApplication","WebPage","BreadcrumbList","Review","AggregateRating"];
 const ANSWER_TYPES=["FAQPage","QAPage","HowTo"];
 function depthPoints(words:number,max:number){return words>=600?max:words>=300?max/2:words>=150?max/4:0;}
-function pageScores(page:any,aiAccessRatio:number,llmsFound:boolean){
+function pageScores(page:any,aiAccessRatio:number,llmsValid:boolean){
   const g=page.geo||{};const types:string[]=g.structuredData?.jsonLdTypes||[];
   const has=(list:string[])=>types.some(t=>list.some(x=>t.toLowerCase()===x.toLowerCase()));
   const ogCount=Object.values(g.openGraph||{}).filter(Boolean).length;
@@ -292,7 +308,7 @@ function pageScores(page:any,aiAccessRatio:number,llmsFound:boolean){
     (types.length?15:0)+(has(ENTITY_TYPES)?10:0)+(has(RELEVANT_TYPES)?10:0)+authorDate*10+
     citations*10+depthPoints(g.wordCount||0,10)+((g.questionHeadings?.length||0)>=1?10:0)+
     (socialCount>=5?10:socialCount>0?5:0)+((g.lang?2.5:0)+(g.viewport?2.5:0))+
-    aiAccessRatio*5+(llmsFound?5:0));
+    aiAccessRatio*5+(llmsValid?5:0));
   const aeo=Math.round(
     ((g.questionHeadings?.length||0)>=2?20:(g.questionHeadings?.length||0)===1?10:0)+
     (g.faqContent?20:0)+(has(ANSWER_TYPES)?15:0)+depthPoints(g.wordCount||0,15)+
@@ -469,10 +485,10 @@ export const onRequestPost = async ({request}: PagesContext) => {
       if (response.ok) robotsText = text.slice(0, 250_000);
     } catch {}
     const aiCrawlers=parseAiCrawlerRules(robotsText);
-    let llmsTxt:any={url:new URL("/llms.txt",start).toString(),status:0,found:false,characters:0,note:"llms.txt is an optional, experimental convention. Its presence does not guarantee AI citation or ranking."};
+    let llmsTxt:any={url:new URL("/llms.txt",start).toString(),status:0,found:false,valid:false,contentType:"",characters:0,note:"llms.txt is an optional, experimental convention. Its presence does not guarantee AI citation or ranking."};
     try{
       const {response,text}=await getAuditResource(new URL("/llms.txt",start),origin);
-      llmsTxt={...llmsTxt,status:response.status,found:response.ok&&text.trim().length>0,characters:text.length};
+      llmsTxt={...llmsTxt,status:response.status,...validateLlmsTxt(response.status,response.headers.get("content-type")||"",text)};
     }catch{}
     const sitemapCandidates = new Set<string>([new URL("/sitemap.xml", start).toString()]);
     for (const match of robotsText.matchAll(/^\s*Sitemap:\s*(\S+)/gim)) {
@@ -592,7 +608,7 @@ export const onRequestPost = async ({request}: PagesContext) => {
     const aiAccessRatio=aiCrawlers.length?aiCrawlers.filter(c=>c.status!=="blocked").length/aiCrawlers.length:1;
     const parsedPages=pages.filter((p:any)=>p.parsedContent);
     for(const page of pages){
-      if(page.parsedContent){const sc=pageScores(page,aiAccessRatio,llmsTxt.found);page.scores={seo:sc.seo,geo:sc.geo,aeo:sc.aeo};page.geoGaps=sc.gaps;}
+      if(page.parsedContent){const sc=pageScores(page,aiAccessRatio,llmsTxt.valid);page.scores={seo:sc.seo,geo:sc.geo,aeo:sc.aeo};page.geoGaps=sc.gaps;}
       else{page.scores=null;page.geoGaps=[];}
       delete page.parsedContent;
     }
@@ -601,7 +617,7 @@ export const onRequestPost = async ({request}: PagesContext) => {
     const structuredDataTypes=[...new Set(parsedPages.flatMap((p:any)=>p.geo?.structuredData?.jsonLdTypes||[]))].slice(0,30);
     const recommendations:any[]=[];
     const rec=(id:string,category:string,priority:string,title:string,evidence:string,impact:string,effort:string,repair:string,affectedPages:number)=>{
-      if(affectedPages>0||category==="GEO"&&id==="llms-txt"||id==="ai-crawlers-blocked")recommendations.push({id,category,priority,title,evidence,impact,effort,repair,affectedPages});
+      if(affectedPages>0)recommendations.push({id,category,priority,title,evidence,impact,effort,repair,affectedPages});
     };
     const count=(fn:(p:any)=>boolean)=>parsedPages.filter(fn).length;
     const blockedBots=aiCrawlers.filter(c=>c.status==="blocked").map(c=>c.bot);
@@ -617,7 +633,7 @@ export const onRequestPost = async ({request}: PagesContext) => {
     rec("open-graph","SEO","Low","Complete Open Graph / social tags",`${count(p=>Object.values(p.geo?.openGraph||{}).filter(Boolean).length<3)} page(s) have incomplete Open Graph tags.`,"Improves link previews when pages are shared.","Low","future-adapter",count(p=>Object.values(p.geo?.openGraph||{}).filter(Boolean).length<3));
     rec("lang-viewport","SEO","Medium","Add html lang and viewport meta",`${count(p=>!p.geo?.lang||!p.geo?.viewport)} page(s) miss lang and/or viewport.`,"Basic accessibility, language and mobile signals.","Low","future-adapter",count(p=>!p.geo?.lang||!p.geo?.viewport));
     rec("title-description","SEO","High","Fix missing/weak titles and descriptions",`${count(p=>!p.title||!p.description)} page(s) miss a title or meta description.`,"Titles/descriptions are core search snippet signals.","Low","wordpress-title-description",count(p=>!p.title||!p.description));
-    rec("llms-txt","GEO","Low","Consider adding llms.txt (optional, experimental)",llmsTxt.found?`llms.txt found (HTTP ${llmsTxt.status}, ${llmsTxt.characters} characters).`:`No llms.txt found (HTTP ${llmsTxt.status||"fetch failed"}).`,"Some AI tools may read it; it is not a standard ranking factor and guarantees nothing.","Low","manual",llmsTxt.found?0:parsedPages.length);
+    rec("llms-txt","GEO","Low","Consider adding llms.txt (optional, experimental)",llmsTxt.status===200?`/llms.txt returned HTTP 200 (${llmsTxt.characters} characters, content-type ${llmsTxt.contentType||"unknown"}) but is not valid plain-text/markdown llms.txt${/HTML|SPA/.test(llmsTxt.note)?" — it looks like an HTML/SPA fallback":""}.`:`No valid llms.txt found (HTTP ${llmsTxt.status||"fetch failed"}).`,"Some AI tools may read it; it is not a standard ranking factor and guarantees nothing.","Low","manual",llmsTxt.valid?0:parsedPages.length);
     const prio:any={High:0,Medium:1,Low:2};
     recommendations.sort((a,b)=>prio[a.priority]-prio[b.priority]||b.affectedPages-a.affectedPages);
     const geoAeo={

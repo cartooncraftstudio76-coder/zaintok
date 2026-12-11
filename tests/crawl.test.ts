@@ -126,7 +126,12 @@ describe("Zaintok GEO/AEO audit", () => {
     expect(data.geoAeo.aiCrawlers.find((c:any)=>c.bot==="GPTBot").status).toBe("blocked");
     expect(data.geoAeo.aiCrawlers.find((c:any)=>c.bot==="ClaudeBot").status).toBe("allowed");
     expect(data.geoAeo.llmsTxt.found).toBe(true);
-    expect(data.geoAeo.recommendations.some((r:any)=>r.id==="ai-crawlers-blocked")).toBe(true);
+    expect(data.geoAeo.llmsTxt.valid).toBe(true);
+    expect(data.geoAeo.llmsTxt.contentType).toBe("text/plain");
+    expect(data.geoAeo.recommendations.some((r:any)=>r.id==="llms-txt")).toBe(false);
+    const blockedRec=data.geoAeo.recommendations.find((r:any)=>r.id==="ai-crawlers-blocked");
+    expect(blockedRec).toBeTruthy();
+    expect(blockedRec.evidence).toContain("GPTBot");
     expect(data.summary.geoScore).toBe(p.scores.geo);
   });
 
@@ -142,9 +147,54 @@ describe("Zaintok GEO/AEO audit", () => {
     expect(p.geoGaps.join(" ")).toContain("No JSON-LD");
     expect(p.scores.geo).toBeLessThan(40);
     expect(data.geoAeo.llmsTxt.found).toBe(false);
+    expect(data.geoAeo.llmsTxt.valid).toBe(false);
+    expect(data.geoAeo.recommendations.some((r:any)=>r.id==="llms-txt")).toBe(true);
+    expect(data.geoAeo.recommendations.some((r:any)=>r.id==="ai-crawlers-blocked")).toBe(false);
     expect(data.geoAeo.aiCrawlers.every((c:any)=>c.status==="unspecified")).toBe(true);
     expect(data.geoAeo.recommendations.some((r:any)=>r.id==="invalid-jsonld")).toBe(true);
     expect(data.geoAeo.recommendations.some((r:any)=>r.id==="missing-faq")).toBe(true);
     expect(data.geoAeo.disclaimer).toContain("do not guarantee");
   });
+  it("does not recommend AI crawler or llms.txt fixes when both are already fine", async () => {
+    const data = await crawl("https://example.com/", {
+      "https://example.com/": () => response(htmlPage("Allowed Crawlers Page")),
+      "https://example.com/robots.txt": () => response("User-agent: *\nAllow: /", {headers:{"content-type":"text/plain"}}),
+      "https://example.com/llms.txt": () => response("# Example\n> Guide for AI tools\n- [Home](https://example.com/)", {headers:{"content-type":"text/markdown; charset=utf-8"}}),
+    });
+    expect(data.geoAeo.aiCrawlers.every((c:any)=>c.status==="allowed")).toBe(true);
+    expect(data.geoAeo.llmsTxt.valid).toBe(true);
+    expect(data.geoAeo.llmsTxt.found).toBe(true);
+    expect(data.geoAeo.recommendations.some((r:any)=>r.id==="ai-crawlers-blocked")).toBe(false);
+    expect(data.geoAeo.recommendations.some((r:any)=>r.id==="llms-txt")).toBe(false);
+  });
+
+  it("rejects an HTML SPA fallback served as llms.txt and does not credit GEO points", async () => {
+    const homepage = htmlPage("SPA Homepage Title");
+    const routes = (llms: () => Response) => ({
+      "https://example.com/": () => response(homepage),
+      "https://example.com/robots.txt": () => response("User-agent: *\nAllow: /", {headers:{"content-type":"text/plain"}}),
+      "https://example.com/llms.txt": llms,
+    });
+    const fallback = await crawl("https://example.com/", routes(
+      () => response(homepage, {headers:{"content-type":"text/html; charset=utf-8"}}),
+    ));
+    expect(fallback.geoAeo.llmsTxt.status).toBe(200);
+    expect(fallback.geoAeo.llmsTxt.found).toBe(false);
+    expect(fallback.geoAeo.llmsTxt.valid).toBe(false);
+    expect(fallback.geoAeo.llmsTxt.contentType).toBe("text/html");
+    expect(fallback.geoAeo.llmsTxt.characters).toBe(homepage.length);
+    expect(fallback.geoAeo.llmsTxt.note).toMatch(/HTML|SPA/);
+    const rec = fallback.geoAeo.recommendations.find((r:any)=>r.id==="llms-txt");
+    expect(rec).toBeTruthy();
+    expect(rec.evidence).toMatch(/HTML\/SPA fallback/);
+    expect(fallback.geoAeo.recommendations.some((r:any)=>r.id==="ai-crawlers-blocked")).toBe(false);
+
+    const valid = await crawl("https://example.com/", routes(
+      () => response("# Example\n> Guide for AI tools", {headers:{"content-type":"text/plain"}}),
+    ));
+    expect(valid.geoAeo.llmsTxt.valid).toBe(true);
+    // Same page, same everything else: valid llms.txt is worth exactly the 5 GEO points.
+    expect(valid.pages[0].scores.geo - fallback.pages[0].scores.geo).toBe(5);
+  });
+
 });
