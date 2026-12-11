@@ -1,0 +1,172 @@
+export type RepairAction = "preview" | "apply" | "rollback-preview" | "rollback";
+export type RepairStatus = "queued" | "claimed" | "completed" | "failed";
+
+export interface RepairJob {
+  id: string;
+  siteUrl: string;
+  action: RepairAction;
+  target: string;
+  title?: string;
+  description?: string;
+  backupId?: string;
+  status: RepairStatus;
+  createdAt: string;
+  updatedAt: string;
+  claimedAt?: string;
+  completedAt?: string;
+  previewJobId?: string;
+  approvalTokenHash?: string;
+  approvalTokenExpiresAt?: string;
+  approvalTokenUsedAt?: string;
+  result?: Record<string, unknown> | null;
+}
+
+export interface RepairEnv {
+  WP_REPAIR_QUEUE?: KVNamespace;
+  WP_AGENT_SECRET?: string;
+  WP_SITE_URL?: string;
+  REPAIR_SIGNING_SECRET?: string;
+  INTEGRATION_ADMIN_KEY?: string;
+}
+
+export interface KVNamespace {
+  get(key: string): Promise<string | null>;
+  put(key: string, value: string): Promise<void>;
+  list(options: { prefix: string }): Promise<{ keys: { name: string }[] }>;
+}
+
+export function json(data: unknown, status = 200) {
+  return Response.json(data, { status, headers: { "Cache-Control": "no-store" } });
+}
+
+export function normalizeSiteUrl(value: unknown): string {
+  if (typeof value !== "string" || value.length > 2048) throw new Error("A valid site_url is required.");
+  const url = new URL(value.trim());
+  if (url.protocol !== "https:" || url.username || url.password) throw new Error("site_url must be a public HTTPS URL.");
+  url.hash = "";
+  url.search = "";
+  url.pathname = url.pathname.replace(/\/$/, "") || "/";
+  return url.toString().replace(/\/$/, "").toLowerCase();
+}
+
+async function sha256Hex(value: string): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
+  return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+async function hmacHex(secret: string, value: string): Promise<string> {
+  const key = await crypto.subtle.importKey(
+    "raw",
+    new TextEncoder().encode(secret),
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign"],
+  );
+  const signature = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(value));
+  return [...new Uint8Array(signature)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+export function constantTimeEqual(a: string, b: string): boolean {
+  if (!a || !b || a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return diff === 0;
+}
+
+export async function verifyAgentRequest(
+  request: Request,
+  env: RepairEnv,
+  siteUrl: string,
+  action = "",
+  jobId = "",
+): Promise<string | null> {
+  const secret = await expectedSiteSecret(env, siteUrl);
+  if (!secret) return "Repair signing is not configured on the server.";
+  const timestamp = request.headers.get("X-Zaintok-Timestamp") || "";
+  const signature = (request.headers.get("X-Zaintok-Signature") || "").toLowerCase();
+  const keyId = (request.headers.get("X-Zaintok-Key-Id") || "").toLowerCase();
+  if (!/^\d{10,13}$/.test(timestamp) || !/^[a-f0-9]{64}$/.test(signature)) return "Missing or invalid Zaintok signature headers.";
+  const millis = timestamp.length === 10 ? Number(timestamp) * 1000 : Number(timestamp);
+  if (Math.abs(Date.now() - millis) > 5 * 60 * 1000) return "Zaintok signature timestamp is outside the allowed window.";
+  const expectedKeyId = (await sha256Hex(secret)).slice(0, 24);
+  if (!constantTimeEqual(expectedKeyId, keyId)) return "Zaintok signing key does not match.";
+  const signed = action ? `${timestamp}\n${siteUrl}\n${action}\n${jobId}` : `${timestamp}\n${siteUrl}`;
+  const expected = await hmacHex(secret, signed);
+  if (!constantTimeEqual(expected, signature)) return "Zaintok signature verification failed.";
+  return null;
+}
+
+export async function expectedSiteSecret(env: RepairEnv, siteUrl: string): Promise<string | null> {
+  // Multi-tenant SaaS mode: every registered website gets its own derived
+  // secret, so one site's plugin secret cannot authenticate another site.
+  if (env.REPAIR_SIGNING_SECRET && env.REPAIR_SIGNING_SECRET.length >= 32) {
+    return hmacHex(env.REPAIR_SIGNING_SECRET, `zaintok-site-secret:v1:${siteUrl}`);
+  }
+  // Legacy single-site test mode for the first Writebench connection.
+  if (env.WP_AGENT_SECRET && env.WP_AGENT_SECRET.length >= 32 && env.WP_SITE_URL) {
+    try {
+      if (normalizeSiteUrl(env.WP_SITE_URL) === siteUrl) return env.WP_AGENT_SECRET;
+    } catch { return null; }
+  }
+  return null;
+}
+
+export function requireQueue(env: RepairEnv): KVNamespace {
+  if (!env.WP_REPAIR_QUEUE) throw new Error("WP_REPAIR_QUEUE KV binding is not configured.");
+  return env.WP_REPAIR_QUEUE;
+}
+
+export async function siteKey(siteUrl: string): Promise<string> {
+  return (await sha256Hex(siteUrl)).slice(0, 32);
+}
+
+export async function jobKey(siteUrl: string, jobId: string): Promise<string> {
+  return `job:${await siteKey(siteUrl)}:${jobId}`;
+}
+
+export async function saveJob(env: RepairEnv, job: RepairJob): Promise<void> {
+  job.updatedAt = new Date().toISOString();
+  await requireQueue(env).put(await jobKey(job.siteUrl, job.id), JSON.stringify(job));
+}
+
+export async function listJobs(env: RepairEnv, siteUrl: string): Promise<RepairJob[]> {
+  const queue = requireQueue(env);
+  const prefix = `job:${await siteKey(siteUrl)}:`;
+  const listed = await queue.list({ prefix });
+  const jobs: RepairJob[] = [];
+  for (const key of listed.keys) {
+    const raw = await queue.get(key.name);
+    if (!raw) continue;
+    try { jobs.push(JSON.parse(raw) as RepairJob); } catch { /* Ignore a corrupt record rather than failing the whole queue. */ }
+  }
+  return jobs.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+}
+
+export async function getJob(env: RepairEnv, siteUrl: string, jobId: string): Promise<RepairJob | null> {
+  const raw = await requireQueue(env).get(await jobKey(siteUrl, jobId));
+  if (!raw) return null;
+  try { return JSON.parse(raw) as RepairJob; } catch { return null; }
+}
+
+export function publicJob(job: RepairJob) {
+  const { approvalTokenHash, ...safe } = job;
+  return { ...safe, approvalTokenReady: Boolean(approvalTokenHash && !job.approvalTokenUsedAt) };
+}
+
+export async function hashApprovalToken(token: string): Promise<string> {
+  return sha256Hex(token);
+}
+
+export function newApprovalToken(): string {
+  const bytes = crypto.getRandomValues(new Uint8Array(32));
+  return [...bytes].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+export function verifyAdmin(request: Request, env: RepairEnv): string | null {
+  const origin = request.headers.get("Origin");
+  if (origin && origin !== new URL(request.url).origin) return "Cross-origin request blocked.";
+  if (!env.INTEGRATION_ADMIN_KEY) return "INTEGRATION_ADMIN_KEY is not configured on the server.";
+  const supplied = request.headers.get("X-Zaintok-Admin-Key") || "";
+  if (!constantTimeEqual(supplied, env.INTEGRATION_ADMIN_KEY)) return "Access denied. The private admin key is missing or incorrect.";
+  return null;
+}

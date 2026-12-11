@@ -76,8 +76,9 @@ export const onRequestPost = async ({ request, env }: Context) => {
       });
       const contentType = response.headers.get("content-type") || "unknown";
       const responseText = await response.text();
-      let data: { name?: string; slug?: string; message?: string; code?: string } | null = null;
-      try { data = JSON.parse(responseText) as typeof data; } catch { /* Report a safe diagnostic instead of leaking a raw HTML page. */ }
+      type WordPressResponse = { name?: string; slug?: string; message?: string; code?: string };
+      let data: WordPressResponse | null = null;
+      try { data = JSON.parse(responseText) as WordPressResponse; } catch { /* Report a safe diagnostic instead of leaking a raw HTML page. */ }
       if (!response.ok) {
         return json({
           ok: false,

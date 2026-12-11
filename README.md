@@ -22,10 +22,13 @@ Run `npm run build`. Static frontend files are generated in `dist/`.
 - Rule-based issue grouping and root-cause explanations in the dashboard.
 - Internal-link intelligence: discovered internal link totals, unique targets, confirmed HTTP-error destinations, unverified targets, potential orphan pages, pages with no outgoing internal links and most-linked pages.
 - Integration test UI for WordPress, GitHub and Cloudflare; credentials are expected as server-side Cloudflare Pages secrets.
+- WordPress Auto-Repair Workspace: signed plugin handshake and repair queue, read-only preview, single-use approval token, approved apply job, backup ID and verification result.
+- WordPress plugin source in `wordpress-plugin/zaintok-safe-repair-bridge/`.
 
 ## Important limitations
 
 - Crawling is read-only. It does not edit or publish website content.
+- WordPress repair is approval-based. Preview never changes metadata; apply is queued only after the exact preview is approved with a single-use token.
 - The crawler only follows same-origin HTML links and does not execute client-side JavaScript.
 - A target not reached within the crawl limit is reported as unverified, not automatically classified as broken.
 - Orphan-page detection is limited to links discovered in the current crawl.
@@ -39,3 +42,17 @@ Run `npm run build`. Static frontend files are generated in `dist/`.
 - Build command: `npm run build`
 - Build output directory: `dist`
 - Deploy the `functions/` directory with the Pages project so API routes are available.
+
+## WordPress repair backend
+
+Cloudflare Pages must provide the `WP_REPAIR_QUEUE` KV binding and these server-side secrets:
+
+- `REPAIR_SIGNING_SECRET` (at least 32 characters; master secret used server-side to derive a different plugin secret for every registered website)
+- Optional legacy test pair: `WP_AGENT_SECRET` + `WP_SITE_URL` for the first Writebench connection only
+- `INTEGRATION_ADMIN_KEY` (protects the repair admin API)
+
+Plugin handshake endpoint: `/api/wordpress/agent/handshake`
+
+The plugin derives the queue endpoint by replacing `/handshake` with `/queue`. Queue actions are `heartbeat`, `status`, `poll` and `ack`, each HMAC-signed by the plugin. The dashboard uses the admin-key-protected `/api/repairs` endpoint to create previews, read queue results, issue approval tokens and queue approved apply or rollback jobs.
+
+Zaintok is a multi-tenant SaaS for any user and any public website. Audit/crawl is platform-neutral. Repair is adapter-based: WordPress is the first adapter, and other platforms (for example Shopify, Wix, GitHub/custom sites) require their own authenticated adapter before Zaintok can apply changes there. A repair must never be applied to a website without that website owner's approval.
