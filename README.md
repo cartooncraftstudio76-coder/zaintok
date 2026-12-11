@@ -145,6 +145,31 @@ will use to apply a pack to static `.html` files after approval:
   and unmatched pages/files. It writes nothing; the adapter shows the diff,
   gets approval, commits/deploys, then re-crawls to verify.
 
+### Repaired HTML download from crawl (no upload)
+
+For HTML sites, the customer does not need to upload anything: the
+**Download repaired HTML files (no upload)** button in the GEO & AEO
+repair-pack section calls `POST /api/repaired-html` with the crawled site
+URL. The server runs its own crawl (the pack is never trusted from the
+client), fetches each parsed page's HTML same-origin, applies the repair
+pack, and returns `zaintok-repaired-html.zip` containing repaired `.html`
+files at their mapped paths (`index.html`, `blog.html`,
+`tools/text-analyzer.html`, …), `llms.txt`, `zaintok-repair-report.md` and
+`README-REPAIRED-HTML.md`. Only HTML files are included — the customer
+keeps their existing CSS/JS/images, replaces the matching HTML files,
+deploys, and re-crawls to verify. FAQ sections are not injected (answers
+must be real and owner-approved); author/date, citations, thin content and
+og:image remain manual items in the report.
+
+Security: the endpoint reuses the crawler's SSRF protections
+(`validateUrl`/`getPage` in `functions/api/crawl.ts`), only does
+credential-free GETs of same-origin HTML, caps pages at 50, per-page HTML
+at 2 MB and total HTML at 12 MB, skips hosting-challenge/non-HTML
+responses with reasons in the report, and rejects cross-origin browser
+requests. Like the crawler it is a public URL-fetching endpoint, so public
+SaaS launch still needs accounts/auth and per-user rate limits. The
+ZIP-upload panel remains the complete-site alternative (assets preserved).
+
 ### HTML ZIP auto-repair (in-browser)
 
 The GEO & AEO repair-pack section has an **Auto-repair HTML website (ZIP)**

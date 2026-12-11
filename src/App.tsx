@@ -183,6 +183,47 @@ function CodeBlock({label,code,copied,onCopy}:{label:string;code:string;copied:s
     </details>
   </div>;
 }
+function RepairedHtmlDownloadPanel({pack}:{pack:any}) {
+  const [approved,setApproved]=useState(false);
+  const [busy,setBusy]=useState(false);
+  const [error,setError]=useState('');
+  const [done,setDone]=useState(false);
+  const btn={border:'1px solid #dfe4fb',background:'linear-gradient(100deg,#397bff,#8055e9)',color:'white',borderRadius:7,padding:'9px 14px',font:'600 11px DM Sans',cursor:'pointer'} as const;
+  const btnOff={...btn,opacity:.45,cursor:'not-allowed'} as const;
+  const download=async()=>{
+    if(!approved||busy) return;
+    setBusy(true); setError(''); setDone(false);
+    try{
+      const res=await fetch('/api/repaired-html',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({url:pack.origin,maxPages:50})});
+      if(!res.ok){
+        let msg='Repaired HTML generation failed.';
+        try{ const data=await res.json(); if(data?.error) msg=data.error; }catch{}
+        throw new Error(msg);
+      }
+      const blob=await res.blob();
+      const url=URL.createObjectURL(blob);
+      const a=document.createElement('a');a.href=url;a.download='zaintok-repaired-html.zip';document.body.appendChild(a);a.click();a.remove();
+      setTimeout(()=>URL.revokeObjectURL(url),1000);
+      setDone(true);
+    }catch(e:any){ setError(e?.message||'Repaired HTML generation failed.'); }
+    setBusy(false);
+  };
+  return <article className="finding-detail" style={{marginTop:14,border:'1px solid #dfe4fb',background:'linear-gradient(100deg,rgba(57,123,255,.07),rgba(128,85,233,.09))',borderRadius:10,padding:16}}>
+    <h4>Download repaired HTML files (no upload)</h4>
+    <p className="diagnosis-note">Zaintok checks your public website itself, fixes the SEO / GEO / AEO warnings it safely can, and creates new repaired HTML files for you — you upload nothing. The ZIP contains the repaired .html files (schema, Open Graph/Twitter tags, canonical), llms.txt, a repair report and a README. Keep your existing CSS/JS/images and replace only the matching HTML files, then deploy and re-crawl here to verify. FAQ answers, author/date, citations and thin content stay manual because Zaintok does not invent your facts or content.</p>
+    <label style={{display:'flex',gap:8,alignItems:'flex-start',marginTop:12,fontSize:11,lineHeight:1.6,color:'#3d4a7a',cursor:'pointer'}}>
+      <input type="checkbox" checked={approved} onChange={e=>setApproved(e.target.checked)} style={{marginTop:2}}/>
+      <span>I reviewed the repair pack above and approve generating repaired HTML files from this crawl. I understand assets are not included, my live site is not changed by the download, and I will back up my current files before replacing them.</span>
+    </label>
+    <div style={{marginTop:12,display:'flex',gap:10,alignItems:'center',flexWrap:'wrap'}}>
+      <button type="button" style={approved&&!busy?btn:btnOff} disabled={!approved||busy} onClick={download}>{busy?'Crawling and repairing…':'Download repaired HTML files'}</button>
+      {busy&&<span className="scan-disclaimer">Fetching public pages and applying repairs…</span>}
+      {done&&<span className="diagnosis-note">Downloaded zaintok-repaired-html.zip — read README-REPAIRED-HTML.md inside it.</span>}
+    </div>
+    {error&&<p className="scan-disclaimer" style={{marginTop:8,color:'#b42318'}}>{error}</p>}
+  </article>;
+}
+
 function HtmlAdapterPanel({pack}:{pack:any}) {
   const [plan,setPlan]=useState<any>(null);
   const [outputEntries,setOutputEntries]=useState<{path:string;data:Uint8Array}[]>([]);
@@ -295,7 +336,7 @@ function RepairPackSection({pack}:{pack:any}) {
       {pack.applyNote}
     </div>
     <div className="notice" style={{color:'#3d4a7a',background:'linear-gradient(100deg,rgba(57,123,255,.10),rgba(128,85,233,.12))',border:'1px solid #dfe4fb',borderRadius:8,padding:'10px 12px',lineHeight:1.6,marginTop:10}}>
-      <b>HTML websites:</b> static HTML sites (like BlagTool) can be auto-repaired below — upload the website ZIP, review the preview diff, approve, and download the repaired ZIP to deploy. It maps each URL to its .html file, injects/replaces schema and Open Graph/Twitter tags without duplicating them, and never removes your own tags. Your files never leave this browser. FAQ sections are only added after you approve real answers.
+      <b>HTML websites:</b> static HTML sites (like BlagTool) can be auto-repaired below — either download repaired HTML files generated from the crawl (no upload), or upload the complete website ZIP for a full-site repaired copy. It maps each URL to its .html file, injects/replaces schema and Open Graph/Twitter tags without duplicating them, and never removes your own tags. Your files never leave this browser. FAQ sections are only added after you approve real answers.
     </div>
     {pack.estimatedScores&&<div className="scan-summary">
       <div><b>{pack.currentScores?.seo ?? '—'} → {pack.estimatedScores.seo}/100</b><span>SEO score (estimate)</span></div>
@@ -309,6 +350,7 @@ function RepairPackSection({pack}:{pack:any}) {
       {pack.llmsTxt?.content&&<button type="button" style={btn} onClick={()=>downloadText('llms.txt',pack.llmsTxt.content)}>Download llms.txt</button>}
     </div>
     {copied&&copied!=='llms.txt'&&<p className="scan-disclaimer" style={{marginTop:8}}>{copied.includes('failed')?copied:`Copied: ${copied}`}</p>}
+    <RepairedHtmlDownloadPanel pack={pack}/>
     <HtmlAdapterPanel pack={pack}/>
 
     <article className="finding-detail" style={{marginTop:14}}>

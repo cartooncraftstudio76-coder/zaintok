@@ -21,7 +21,7 @@ function blockedHost(hostname: string): boolean {
   }
   return !host.includes(".") || host.endsWith(".");
 }
-function validateUrl(value: string): URL {
+export function validateUrl(value: string): URL {
   const u = new URL(value);
   if (!["http:", "https:"].includes(u.protocol) || u.username || u.password || blockedHost(u.hostname)) {
     throw new Error("Only public HTTP/HTTPS website URLs are allowed.");
@@ -31,7 +31,7 @@ function validateUrl(value: string): URL {
 const RETRYABLE_STATUS = new Set([408, 425, 429, 500, 502, 503, 504]);
 const MAX_FETCH_ATTEMPTS = 3;
 
-async function getPage(start: URL, origin: string) {
+export async function getPage(start: URL, origin: string) {
   let current = new URL(start);
   let attemptsUsed = 0;
   for (let hop = 0; hop <= 3; hop++) {
@@ -130,22 +130,25 @@ async function getAuditResource(start: URL, origin: string) {
   }
   throw new Error("Too many audit-resource redirects.");
 }
-async function readHtml(response: Response) {
+export async function readHtmlCapped(response: Response, maxBytes: number) {
   const reader = response.body?.getReader();
-  if (!reader) return "";
+  if (!reader) return { html: "", bytes: 0, truncated: false };
   const decoder = new TextDecoder();
-  let result = "", bytes = 0;
+  let result = "", bytes = 0, truncated = false;
   while (true) {
     const {done,value} = await reader.read();
     if (done) break;
     bytes += value.byteLength;
-    if (bytes > MAX_HTML_BYTES) { await reader.cancel(); break; }
+    if (bytes > maxBytes) { truncated = true; await reader.cancel(); break; }
     result += decoder.decode(value,{stream:true});
   }
-  return result + decoder.decode();
+  return { html: truncated ? result : result + decoder.decode(), bytes, truncated };
+}
+async function readHtml(response: Response) {
+  return (await readHtmlCapped(response, MAX_HTML_BYTES)).html;
 }
 
-function detectHostingChallenge(html: string, headers: Headers) {
+export function detectHostingChallenge(html: string, headers: Headers) {
   const sample = html.slice(0, 20_000).toLowerCase();
   const signals = [
     /<script[^>]+src=["'][^"']*\/aes\.js/i.test(sample) && /document\.cookie/i.test(sample),
