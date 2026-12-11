@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Zaintok Safe SEO Repair Bridge
  * Description: Authenticated REST bridge for Zaintok SEO metadata preview, backup, apply and rollback.
- * Version: 1.2.4
+ * Version: 1.2.5
  * Author: Zaintok
  */
 
@@ -119,7 +119,7 @@ final class Zaintok_Safe_Repair_Bridge {
 
     private static function send_signed_status() {
         $seo = defined('RANK_MATH_VERSION') ? 'Rank Math' : (defined('WPSEO_VERSION') ? 'Yoast SEO' : 'none');
-        $payload = ['plugin' => 'Zaintok Safe SEO Repair Bridge', 'version' => '1.2.4', 'wordpress' => get_bloginfo('version'), 'php' => PHP_VERSION, 'seo_plugin' => $seo, 'queue_worker' => 'available', 'sent_at' => gmdate('c')];
+        $payload = ['plugin' => 'Zaintok Safe SEO Repair Bridge', 'version' => '1.2.5', 'wordpress' => get_bloginfo('version'), 'php' => PHP_VERSION, 'seo_plugin' => $seo, 'queue_worker' => 'available', 'sent_at' => gmdate('c')];
         return self::queue_request('heartbeat', '', $payload);
     }
 
@@ -127,7 +127,7 @@ final class Zaintok_Safe_Repair_Bridge {
         if (!$endpoint || strlen($secret) < 32) return new WP_Error('zaintok_agent_not_configured', 'Save the HTTPS endpoint and matching signing secret first.');
         $site = untrailingslashit(home_url('/'));
         $timestamp = (string) time();
-        $signature = hash_hmac('sha256', $timestamp . "\\n" . strtolower($site), $secret);
+        $signature = hash_hmac('sha256', $timestamp . "\n" . strtolower($site), $secret);
         $response = wp_remote_post($endpoint, [
             'timeout' => 15,
             'redirection' => 0,
@@ -155,7 +155,7 @@ final class Zaintok_Safe_Repair_Bridge {
         if (!$endpoint || $endpoint === (string) get_option('zaintok_agent_endpoint', '') || strlen($secret) < 32) return new WP_Error('zaintok_queue_config', 'Save a valid Zaintok handshake endpoint and shared signing secret first.');
         $site = untrailingslashit(home_url('/'));
         $timestamp = (string) time();
-        $signature = hash_hmac('sha256', $timestamp . "\\n" . strtolower($site) . "\\n" . $action . "\\n" . $job_id, $secret);
+        $signature = hash_hmac('sha256', $timestamp . "\n" . strtolower($site) . "\n" . $action . "\n" . $job_id, $secret);
         $body = ['site_url' => $site, 'action' => $action, 'job_id' => $job_id];
         if ($result !== null) $body['result'] = $result;
         $response = wp_remote_post($endpoint, [
@@ -312,7 +312,7 @@ final class Zaintok_Safe_Repair_Bridge {
         if (!hash_equals($expected_key_id, $key_id)) return false;
 
         $site = untrailingslashit(home_url('/'));
-        $expected = hash_hmac('sha256', $timestamp . "\\n" . strtolower($site), $secret);
+        $expected = hash_hmac('sha256', $timestamp . "\n" . strtolower($site), $secret);
         return hash_equals($expected, $signature);
     }
 
@@ -348,7 +348,7 @@ final class Zaintok_Safe_Repair_Bridge {
         return rest_ensure_response([
             'ok' => true,
             'plugin' => 'Zaintok Safe SEO Repair Bridge',
-            'version' => '1.2.4',
+            'version' => '1.2.5',
             'queued_repairs' => true,
             'seo_plugin' => $seo_plugin,
             'can_edit_posts' => current_user_can('edit_posts'),

@@ -92,7 +92,13 @@ export async function verifyAgentRequest(
   if (!constantTimeEqual(expectedKeyId, keyId)) return "Zaintok signing key does not match.";
   const signed = action ? `${timestamp}\n${siteUrl}\n${action}\n${jobId}` : `${timestamp}\n${siteUrl}`;
   const expected = await hmacHex(secret, signed);
-  if (!constantTimeEqual(expected, signature)) return "Zaintok signature verification failed.";
+  // Plugin v1.2.4 signed the literal characters "\\n" instead of a newline.
+  // Accept that legacy form so already-installed plugins keep working.
+  const legacySigned = signed.split("\n").join("\\n");
+  const legacyExpected = await hmacHex(secret, legacySigned);
+  if (!constantTimeEqual(expected, signature) && !constantTimeEqual(legacyExpected, signature)) {
+    return "Zaintok signature verification failed.";
+  }
   return null;
 }
 
