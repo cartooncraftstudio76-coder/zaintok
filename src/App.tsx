@@ -165,6 +165,95 @@ function ScorePanel({result}:{result:any}) {
   </section>;
 }
 
+function downloadText(filename:string,text:string,type='text/plain') {
+  const url=URL.createObjectURL(new Blob([text],{type}));
+  const a=document.createElement('a');a.href=url;a.download=filename;document.body.appendChild(a);a.click();a.remove();
+  setTimeout(()=>URL.revokeObjectURL(url),1000);
+}
+function CodeBlock({label,code,copied,onCopy}:{label:string;code:string;copied:string;onCopy:(label:string,text:string)=>void}) {
+  return <div style={{marginTop:10}}>
+    <div style={{display:'flex',justifyContent:'space-between',alignItems:'center',gap:10}}>
+      <small style={{fontSize:8,letterSpacing:.8,fontWeight:700,color:'#929bb1'}}>{label.toUpperCase()}</small>
+      <button type="button" onClick={()=>onCopy(label,code)} style={{border:'1px solid #dfe4fb',background:'#f2f4ff',color:'#5964c9',borderRadius:6,padding:'5px 9px',font:'600 9px DM Sans',cursor:'pointer'}}>{copied===label?'Copied ✓':'Copy'}</button>
+    </div>
+    <details style={{marginTop:6}}><summary style={{fontSize:10,color:'#5964c9',cursor:'pointer'}}>Show code</summary>
+      <pre style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere',maxHeight:340,overflow:'auto',padding:12,background:'rgba(100,116,139,.10)',borderRadius:8,fontSize:10,lineHeight:1.55}}>{code}</pre>
+    </details>
+  </div>;
+}
+function RepairPackSection({pack}:{pack:any}) {
+  const [copied,setCopied]=useState('');
+  if(!pack) return null;
+  const copy=async(label:string,text:string)=>{
+    try{await navigator.clipboard.writeText(text);setCopied(label);setTimeout(()=>setCopied(''),2000);}
+    catch{setCopied('Copy failed — select the code manually');}
+  };
+  const routeLabel=(r:string)=>r==='auto-pack'?'In this repair pack':r==='wordpress-title-description'?'WordPress title/description repair (preview + approval)':r==='future-github-adapter'?'Future GitHub/static adapter':'Manual content / owner decision';
+  const btn={border:'1px solid #dfe4fb',background:'linear-gradient(100deg,#397bff,#8055e9)',color:'white',borderRadius:7,padding:'8px 12px',font:'600 10px DM Sans',cursor:'pointer'} as const;
+  return <section className="panel" style={{marginTop:16,padding:18}}>
+    <div className="panel-heading"><div><h3>GEO/AEO repair pack</h3><p>Generated from this crawl's evidence. Preview only — nothing has been applied to the website.</p></div><span className="workflow-badge">PREVIEW ONLY</span></div>
+    <div className="notice" style={{color:'#596681',background:'#f2f4ff',border:'1px solid #dfe4fb',borderRadius:8,padding:'10px 12px',lineHeight:1.6}}>
+      {pack.applyNote}
+    </div>
+    {pack.estimatedScores&&<div className="scan-summary">
+      <div><b>{pack.currentScores?.seo ?? '—'} → {pack.estimatedScores.seo}/100</b><span>SEO score (estimate)</span></div>
+      <div><b>{pack.currentScores?.geo ?? '—'} → {pack.estimatedScores.geo}/100</b><span>GEO readiness (estimate)</span></div>
+      <div><b>{pack.currentScores?.aeo ?? '—'} → {pack.estimatedScores.aeo}/100</b><span>AEO readiness (estimate)</span></div>
+    </div>}
+    {pack.estimatedScores&&<p className="scan-disclaimer">{pack.estimatedScores.note}</p>}
+    <div style={{display:'flex',gap:9,flexWrap:'wrap',marginTop:12}}>
+      <button type="button" style={btn} onClick={()=>downloadText('zaintok-repair-pack.md',pack.markdown||'','text/markdown')}>Download full pack (.md)</button>
+      <button type="button" style={btn} onClick={()=>downloadText('zaintok-repair-pack.json',JSON.stringify(pack,null,2),'application/json')}>Download pack (.json)</button>
+      {pack.llmsTxt?.content&&<button type="button" style={btn} onClick={()=>downloadText('llms.txt',pack.llmsTxt.content)}>Download llms.txt</button>}
+    </div>
+    {copied&&copied!=='llms.txt'&&<p className="scan-disclaimer" style={{marginTop:8}}>{copied.includes('failed')?copied:`Copied: ${copied}`}</p>}
+
+    <article className="finding-detail" style={{marginTop:14}}>
+      <h4>llms.txt</h4>
+      <p className="diagnosis-note">{pack.llmsTxt?.note}</p>
+      {pack.llmsTxt?.content
+        ? <CodeBlock label="llms.txt" code={pack.llmsTxt.content} copied={copied} onCopy={copy}/>
+        : <p className="diagnosis-note">Status: {pack.llmsTxt?.status}</p>}
+      {(pack.llmsTxt?.todos||[]).map((t:string)=><p key={t} className="diagnosis-note">{t}</p>)}
+    </article>
+
+    <article className="finding-detail" style={{marginTop:12}}>
+      <h4>Organization + WebSite JSON-LD (homepage)</h4>
+      <p className="diagnosis-note">{pack.organizationSchema?.note}</p>
+      {pack.organizationSchema?.code&&<CodeBlock label="Organization/WebSite JSON-LD" code={pack.organizationSchema.code} copied={copied} onCopy={copy}/>}
+      {(pack.organizationSchema?.todos||[]).map((t:string)=><p key={t} className="diagnosis-note">{t}</p>)}
+    </article>
+
+    <article className="finding-detail" style={{marginTop:12}}>
+      <h4>Warning fix plan</h4>
+      <p className="diagnosis-note">Every warning/error from this crawl, grouped by check. Expected impact is an estimate, not a guarantee.</p>
+      {pack.warningPlan?.length?pack.warningPlan.map((w:any)=><div key={w.id} className="diagnosis-grid" style={{borderTop:'1px solid #edf0f7',paddingTop:10}}>
+        <div><small>{String(w.id).toUpperCase()} · {w.count} FINDING(S) · {w.affectedCount} PAGE(S){w.errors?` · ${w.errors} ERROR(S)`:''}</small>
+          <p><b>{w.label}</b><br/>{w.action}</p>
+          <p className="scan-disclaimer">{(w.affectedPages||[]).slice(0,5).join(' · ')}{w.affectedCount>5?` · +${w.affectedCount-5} more`:''}</p>
+        </div>
+        <div><small>REPAIR ROUTE</small><p>{routeLabel(w.route)}</p><small style={{display:'block',marginTop:8}}>EXPECTED IMPACT (ESTIMATE)</small><p>{w.impact}</p></div>
+      </div>):<p>No warnings or errors in this crawl.</p>}
+    </article>
+
+    {(pack.pages||[]).map((page:any)=><article key={page.url} className="finding-detail" style={{marginTop:12}}>
+      <h4>{page.title||page.url}</h4>
+      <p className="scan-disclaimer">{page.url}</p>
+      <p className="diagnosis-note">Schema: <b>{page.schema?.type}</b> ({page.schema?.status}). {page.schema?.note}</p>
+      {page.schema?.code&&<CodeBlock label={`JSON-LD ${page.url}`} code={page.schema.code} copied={copied} onCopy={copy}/>}
+      {(page.schema?.todos||[]).map((t:string)=><p key={t} className="diagnosis-note">{t}</p>)}
+      <p className="diagnosis-note" style={{marginTop:12}}>Head tags: <b>{page.meta?.status}</b>. {page.meta?.note}</p>
+      {page.meta?.code&&<CodeBlock label={`OG/Twitter ${page.url}`} code={page.meta.code} copied={copied} onCopy={copy}/>}
+      {(page.meta?.todos||[]).map((t:string)=><p key={t} className="diagnosis-note">{t}</p>)}
+      {page.faqDraft&&<>
+        <p className="diagnosis-note" style={{marginTop:12}}>FAQ draft: <b>{page.faqDraft.status}</b>. {page.faqDraft.note}</p>
+        {page.faqDraft.draft&&<CodeBlock label={`FAQ draft ${page.url}`} code={page.faqDraft.draft} copied={copied} onCopy={copy}/>}
+      </>}
+      {(page.todos||[]).map((t:string)=><p key={t} className="diagnosis-note">{t}</p>)}
+    </article>)}
+  </section>;
+}
+
 function GeoAeoView({result,onGoAudit}:{result:any;onGoAudit:()=>void}) {
   if(!result?.geoAeo) return <div className="content placeholder-view">
     <div className="eyebrow"><Bot size={14}/> GEO &amp; AEO</div>
@@ -177,7 +266,7 @@ function GeoAeoView({result,onGoAudit}:{result:any;onGoAudit:()=>void}) {
     </div>
   </div>;
   const g=result.geoAeo;
-  const repairLabel=(r:string)=>r==='wordpress-title-description'?'Zaintok can repair via WordPress adapter (preview + approval)':r==='future-adapter'?'Future adapter / theme or plugin setting':'Manual content or site-owner decision';
+  const repairLabel=(r:string)=>r==='wordpress-title-description'?'Zaintok can repair via WordPress adapter (preview + approval)':r==='future-adapter'?'Included in the repair pack below as preview; static/GitHub apply adapter is next':'Manual content or site-owner decision';
   return <div className="content">
     <div className="eyebrow"><Bot size={14}/> GEO &amp; AEO</div>
     <h1 style={{font:'800 27px Manrope',letterSpacing:'-1px',margin:'8px 0 5px'}}>GEO &amp; AEO readiness</h1>
@@ -210,6 +299,7 @@ function GeoAeoView({result,onGoAudit}:{result:any;onGoAudit:()=>void}) {
         <p className="diagnosis-note">{repairLabel(r.repair)}</p>
       </article>):<p>No GEO/AEO gaps detected in this crawl.</p>}
     </section>
+    <RepairPackSection pack={g.repairPack}/>
     <section className="panel" style={{marginTop:16,padding:18}}>
       <div className="panel-heading"><div><h3>Per-page GEO/AEO</h3><p>Scores and key gaps for each parsed page.</p></div><span className="workflow-badge">PAGE LEVEL</span></div>
       {(result.pages||[]).map((page:any)=><article key={page.url} className="finding-detail" style={{marginTop:12}}>

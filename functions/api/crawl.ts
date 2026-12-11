@@ -1,3 +1,5 @@
+import { buildRepairPack } from "../_lib/repair-pack";
+
 type PagesContext = { request: Request };
 
 const MAX_PAGES = 50;
@@ -639,6 +641,7 @@ export const onRequestPost = async ({request}: PagesContext) => {
     const geoAeo={
       scores:siteScores,aiCrawlers,llmsTxt,structuredDataTypes,
       recommendations:recommendations.slice(0,15),
+      repairPack:buildRepairPack({origin,pages,llmsTxt,scores:siteScores}),
       disclaimer:"GEO/AEO scores are transparent readiness signals from observable page evidence only. They do not guarantee Google ranking, AI-search inclusion, or citation by any AI system.",
       scoringNote:"SEO/GEO/AEO scores are weighted 0–100 averages of parsed pages; weights are documented in functions/api/crawl.ts and README."
     };

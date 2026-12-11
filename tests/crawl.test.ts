@@ -198,3 +198,107 @@ describe("Zaintok GEO/AEO audit", () => {
   });
 
 });
+
+describe("Zaintok GEO/AEO repair pack", () => {
+  function packPage(title: string, description: string, url: string, body = "") {
+    return `<!doctype html><html lang="en"><head><title>${title}</title>` +
+      `<meta name="description" content="${description}">` +
+      `<meta name="viewport" content="width=device-width, initial-scale=1">` +
+      `<link rel="canonical" href="${url}"></head>` +
+      `<body><h1>${title}</h1><h2>Overview</h2><p>${description}</p>${body}</body></html>`;
+  }
+
+  it("generates llms.txt, schema, OG tags, FAQ drafts and a warning plan from evidence only", async () => {
+    const home = packPage("BlagTool — Smarter AI & Online Tools", "Practical online writing and text tools from BlagTool.", "https://example.com/",
+      '<a href="/tools/text-analyzer">Text Analyzer</a><a href="/blog/readability-explained">Readability</a>');
+    const tool = packPage("Text Analyzer — BlagTool", "Analyze text structure and readability in your browser.", "https://example.com/tools/text-analyzer");
+    const blog = packPage("Readability Scores Explained — BlagTool", "What readability scores mean and how to use them.", "https://example.com/blog/readability-explained");
+    const data = await crawl("https://example.com/", {
+      "https://example.com/": () => response(home),
+      "https://example.com/tools/text-analyzer": () => response(tool),
+      "https://example.com/blog/readability-explained": () => response(blog),
+      "https://example.com/robots.txt": () => response("User-agent: *\nAllow: /", {headers:{"content-type":"text/plain"}}),
+      // SPA fallback: homepage HTML served as llms.txt must not count as valid.
+      "https://example.com/llms.txt": () => response(home, {headers:{"content-type":"text/html; charset=utf-8"}}),
+    });
+    const pack = data.geoAeo.repairPack;
+    expect(pack.status).toBe("preview-only");
+    expect(pack.applyNote).toContain("nothing has been applied");
+    // llms.txt: valid markdown with real pages/tools/blog links.
+    expect(pack.llmsTxt.status).toBe("generated");
+    expect(pack.llmsTxt.content).toContain("# BlagTool");
+    expect(pack.llmsTxt.content).toContain("## Tools");
+    expect(pack.llmsTxt.content).toContain("[Text Analyzer](https://example.com/tools/text-analyzer)");
+    expect(pack.llmsTxt.content).toContain("## Blog");
+    // Organization + WebSite schema, no invented logo/social/contact.
+    expect(pack.organizationSchema.status).toBe("generated");
+    expect(pack.organizationSchema.code).toContain('"@type": "Organization"');
+    expect(pack.organizationSchema.code).toContain('"@type": "WebSite"');
+    expect(pack.organizationSchema.code).not.toContain("logo");
+    expect(pack.organizationSchema.code).not.toContain("sameAs");
+    expect(pack.organizationSchema.todos.join(" ")).toContain("TODO(owner)");
+    // Per-page schema types by URL.
+    const toolPack = pack.pages.find((p:any)=>p.url.endsWith("/tools/text-analyzer"));
+    const blogPack = pack.pages.find((p:any)=>p.url.endsWith("/blog/readability-explained"));
+    expect(toolPack.schema.type).toBe("SoftwareApplication");
+    expect(toolPack.schema.code).toContain('"@type": "SoftwareApplication"');
+    expect(toolPack.schema.code).not.toContain("offers");
+    expect(blogPack.schema.type).toBe("BlogPosting");
+    expect(blogPack.schema.code).not.toContain('"author"');
+    expect(blogPack.schema.code).not.toContain("datePublished");
+    expect(blogPack.schema.todos.join(" ")).toMatch(/real author|real publish date/);
+    // OG/Twitter block without invented image.
+    expect(toolPack.meta.code).toContain('property="og:title"');
+    expect(toolPack.meta.code).toContain('name="twitter:card"');
+    expect(toolPack.meta.code).not.toContain("og:image");
+    expect(toolPack.meta.todos.join(" ")).toContain("og:image");
+    // FAQ drafts labelled, no fabricated pricing/features.
+    expect(toolPack.faqDraft.status).toBe("draft-needs-approval");
+    expect(toolPack.faqDraft.draft).toContain("What is Text Analyzer?");
+    expect(toolPack.faqDraft.draft).toContain("TODO(owner)");
+    expect(blogPack.faqDraft.draft).toContain("key takeaways");
+    // Warning plan groups checks with routes and estimates.
+    const planIds = pack.warningPlan.map((w:any)=>w.id);
+    expect(planIds).toContain("structured-data");
+    expect(planIds).toContain("open-graph");
+    expect(planIds).toContain("twitter-card");
+    const sd = pack.warningPlan.find((w:any)=>w.id==="structured-data");
+    expect(sd.route).toBe("auto-pack");
+    expect(sd.count).toBe(3);
+    expect(sd.impact).toContain("estimate");
+    // Estimated scores improve and are labelled estimates.
+    expect(pack.estimatedScores.geo).toBeGreaterThan(data.summary.geoScore);
+    expect(pack.estimatedScores.aeo).toBeGreaterThan(data.summary.aeoScore);
+    expect(pack.estimatedScores.note).toContain("Estimate only");
+    expect(pack.markdown).toContain("# Zaintok GEO/AEO repair pack");
+    expect(pack.markdown).toContain("## Warning fix plan");
+  });
+
+  it("does not duplicate valid llms.txt or existing entity/page schema", async () => {
+    const page = `<!doctype html><html lang="en"><head><title>Complete Guide To Writing Tools</title>
+      <meta name="description" content="A complete guide to writing tools with answers, examples and sources for readers.">
+      <meta name="viewport" content="width=device-width, initial-scale=1">
+      <meta property="og:title" content="Guide"><meta property="og:description" content="Desc">
+      <meta property="og:image" content="https://example.com/i.png"><meta property="og:type" content="website">
+      <meta property="og:url" content="https://example.com/">
+      <meta name="twitter:card" content="summary_large_image"><meta name="twitter:title" content="Guide">
+      <meta name="twitter:description" content="Desc"><meta name="twitter:image" content="https://example.com/i.png">
+      <link rel="canonical" href="https://example.com/">
+      <script type="application/ld+json">{"@context":"https://schema.org","@graph":[{"@type":"Organization","name":"Example"},{"@type":"WebSite","name":"Example"},{"@type":"WebPage","name":"Guide"}]}</script>
+      </head><body><h1>Writing Tools Guide</h1><h2>What is a word counter?</h2><p>It counts words.</p></body></html>`;
+    const data = await crawl("https://example.com/", {
+      "https://example.com/": () => response(page),
+      "https://example.com/robots.txt": () => response("User-agent: *\nAllow: /", {headers:{"content-type":"text/plain"}}),
+      "https://example.com/llms.txt": () => response("# Example\n> Guide\n- [Home](https://example.com/)", {headers:{"content-type":"text/plain"}}),
+    });
+    const pack = data.geoAeo.repairPack;
+    expect(pack.llmsTxt.status).toBe("already-present");
+    expect(pack.llmsTxt.content).toBeNull();
+    expect(pack.organizationSchema.status).toBe("already-present");
+    expect(pack.organizationSchema.code).toBeNull();
+    expect(pack.pages[0].schema.status).toBe("already-present");
+    expect(pack.pages[0].schema.code).toBeNull();
+    expect(pack.pages[0].meta.status).toBe("already-complete");
+    expect(pack.pages[0].meta.code).toBeNull();
+  });
+});
