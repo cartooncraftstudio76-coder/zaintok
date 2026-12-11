@@ -1,4 +1,6 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
+import { unzipSync, zipSync } from 'fflate'
+import { MAX_ZIP_BYTES, repairSiteEntries } from '../functions/_lib/zip-repair'
 import {
   Activity, ArrowUpRight, BarChart3, Bot, CheckCircle2, ChevronDown,
   CircleHelp, FileSearch, Globe2, LayoutDashboard, Link2, LockKeyhole,
@@ -181,6 +183,103 @@ function CodeBlock({label,code,copied,onCopy}:{label:string;code:string;copied:s
     </details>
   </div>;
 }
+function HtmlAdapterPanel({pack}:{pack:any}) {
+  const [plan,setPlan]=useState<any>(null);
+  const [outputEntries,setOutputEntries]=useState<{path:string;data:Uint8Array}[]>([]);
+  const [sourceName,setSourceName]=useState('');
+  const [approved,setApproved]=useState(false);
+  const [busy,setBusy]=useState(false);
+  const [error,setError]=useState('');
+  const folderRef=useRef<HTMLInputElement|null>(null);
+  const btn={border:'1px solid #dfe4fb',background:'linear-gradient(100deg,#397bff,#8055e9)',color:'white',borderRadius:7,padding:'8px 12px',font:'600 10px DM Sans',cursor:'pointer'} as const;
+  const btnOff={...btn,opacity:.45,cursor:'not-allowed'} as const;
+
+  const applyEntries=(entries:{path:string;data:Uint8Array}[],name:string)=>{
+    const result=repairSiteEntries(entries,pack);
+    setPlan(result.plan); setOutputEntries(result.outputEntries); setSourceName(name);
+  };
+  const onZip=async(list:FileList|null)=>{
+    const file=list?.[0]; if(!file) return;
+    setBusy(true); setError(''); setPlan(null); setApproved(false);
+    try{
+      if(file.size>MAX_ZIP_BYTES) throw new Error(`ZIP is ${(file.size/1024/1024).toFixed(1)} MB; the limit is 25 MB. Zip only the website files (without videos or backups).`);
+      let unzipped:Record<string,Uint8Array>;
+      try{ unzipped=unzipSync(new Uint8Array(await file.arrayBuffer())); }
+      catch{ throw new Error('Could not unzip that file. Make sure it is a valid .zip of your website.'); }
+      const entries=Object.entries(unzipped).filter(([path])=>!path.endsWith('/')).map(([path,data])=>({path,data}));
+      applyEntries(entries,file.name);
+    }catch(e:any){ setError(e?.message||'Could not repair that ZIP.'); }
+    setBusy(false);
+  };
+  const onFiles=async(list:FileList|null)=>{
+    if(!list||!list.length) return;
+    setBusy(true); setError(''); setPlan(null); setApproved(false);
+    try{
+      const files=[...list];
+      const total=files.reduce((sum,f)=>sum+f.size,0);
+      if(total>MAX_ZIP_BYTES) throw new Error('Selected files are over 25 MB. Select the website folder only (without videos or backups), or zip it first.');
+      const entries:{path:string;data:Uint8Array}[]=[];
+      for(const file of files){
+        const rel=(file as any).webkitRelativePath as string|undefined;
+        const path=rel&&rel.includes('/')?rel.split('/').slice(1).join('/'):file.name;
+        if(!path) continue;
+        entries.push({path,data:new Uint8Array(await file.arrayBuffer())});
+      }
+      applyEntries(entries,'selected files');
+    }catch(e:any){ setError(e?.message||'Could not read the selected files.'); }
+    setBusy(false);
+  };
+
+  const downloadZip=()=>{
+    if(!plan||!approved||!outputEntries.length) return;
+    const zip=zipSync(Object.fromEntries(outputEntries.map(e=>[e.path,e.data])));
+    const url=URL.createObjectURL(new Blob([zip.buffer as ArrayBuffer],{type:'application/zip'}));
+    const a=document.createElement('a');a.href=url;a.download='zaintok-repaired-site.zip';document.body.appendChild(a);a.click();a.remove();
+    setTimeout(()=>URL.revokeObjectURL(url),1000);
+  };
+
+  return <article className="finding-detail" style={{marginTop:14}}>
+    <h4>Auto-repair HTML website (ZIP)</h4>
+    <p className="diagnosis-note">Upload your website ZIP (index.html at the root, or inside one top folder). Zaintok repairs it in your browser — schema, Open Graph/Twitter tags and llms.txt are applied automatically; nothing is uploaded to a server, and your original ZIP stays untouched as the backup. Review the preview, approve, then download the repaired ZIP ready to deploy (e.g. Cloudflare Pages). FAQ answers, author/date, citations and thin content stay manual because Zaintok does not invent your facts or content.</p>
+    <div style={{display:'flex',gap:9,flexWrap:'wrap',marginTop:10}}>
+      <label style={{...btn,display:'inline-block'}}>Upload website ZIP
+        <input type="file" accept=".zip,application/zip" style={{display:'none'}} onChange={e=>onZip(e.target.files)}/>
+      </label>
+      <button type="button" style={btn} disabled={busy} onClick={()=>folderRef.current?.click()}>Or select website folder</button>
+      <label style={{...btn,display:'inline-block'}}>Select HTML files
+        <input type="file" accept=".html,.htm,.txt" multiple style={{display:'none'}} onChange={e=>onFiles(e.target.files)}/>
+      </label>
+      <input ref={el=>{folderRef.current=el; if(el){el.setAttribute('webkitdirectory',''); el.setAttribute('directory','');}}}
+        type="file" multiple style={{display:'none'}} onChange={e=>onFiles(e.target.files)}/>
+    </div>
+    {busy&&<p className="scan-disclaimer" style={{marginTop:8}}>Repairing in your browser and building preview…</p>}
+    {error&&<p className="scan-disclaimer" style={{marginTop:8,color:'#b42318'}}>{error}</p>}
+    {plan&&<>
+      <p className="diagnosis-note" style={{marginTop:12}}>
+        {sourceName&&<>Source: <b>{sourceName}</b> · </>}Matched <b>{plan.summary.matchedPages}</b> page(s) · <b>{plan.summary.changedFiles}</b> file(s) will change · {plan.summary.totalChanges} change(s)
+        {plan.summary.unmatchedPages?` · ${plan.summary.unmatchedPages} crawled page(s) had no matching file`:''}
+        {plan.summary.unmatchedFiles?` · ${plan.summary.unmatchedFiles} selected file(s) unchanged`:''}
+      </p>
+      {plan.unmatchedPages?.length>0&&<p className="scan-disclaimer" style={{color:'#b54708'}}>Warning: some crawled pages have no matching file, so this ZIP is not a complete repaired copy of the site. Use a ZIP of the full website before deploying it as a whole-site upload.</p>}
+      {plan.files.map((f:any)=><div key={f.path} style={{borderTop:'1px solid #edf0f7',paddingTop:10,marginTop:10}}>
+        <p><b>{f.path}</b> <span className="scan-disclaimer">{f.url} · {f.changed?'will change':'no change'}</span></p>
+        {f.changes.map((c:string)=><p key={c} className="diagnosis-note">+ {c}</p>)}
+        {f.skipped.map((c:string)=><p key={c} className="scan-disclaimer">Skipped: {c}</p>)}
+        {f.preview?.added?.length>0&&<details style={{marginTop:6}}><summary style={{fontSize:10,color:'#5964c9',cursor:'pointer'}}>Preview added lines</summary>
+          <pre style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere',maxHeight:260,overflow:'auto',padding:12,background:'rgba(100,116,139,.10)',borderRadius:8,fontSize:10,lineHeight:1.55}}>{f.preview.added.join('\n')}</pre></details>}
+      </div>)}
+      {plan.llmsTxt?.changed&&<p className="diagnosis-note" style={{marginTop:10}}>+ llms.txt will be {plan.llmsTxt.action==='create'?'created':'replaced'} at the site root.</p>}
+      <label style={{display:'flex',gap:8,alignItems:'flex-start',marginTop:14,fontSize:11,lineHeight:1.6,color:'#3d4a7a',cursor:'pointer'}}>
+        <input type="checkbox" checked={approved} onChange={e=>setApproved(e.target.checked)} style={{marginTop:2}}/>
+        <span>I reviewed this preview and approve these exact changes. I understand the downloaded ZIP is my site with the approved repairs applied (plus zaintok-repair-report.md), my original ZIP is the backup, and deploying it is my step — after deploy I will re-crawl here to verify the new scores.</span>
+      </label>
+      <div style={{marginTop:12}}>
+        <button type="button" style={approved?btn:btnOff} disabled={!approved} onClick={downloadZip}>Download repaired ZIP</button>
+      </div>
+    </>}
+  </article>;
+}
+
 function RepairPackSection({pack}:{pack:any}) {
   const [copied,setCopied]=useState('');
   if(!pack) return null;
@@ -196,7 +295,7 @@ function RepairPackSection({pack}:{pack:any}) {
       {pack.applyNote}
     </div>
     <div className="notice" style={{color:'#3d4a7a',background:'linear-gradient(100deg,rgba(57,123,255,.10),rgba(128,85,233,.12))',border:'1px solid #dfe4fb',borderRadius:8,padding:'10px 12px',lineHeight:1.6,marginTop:10}}>
-      <b>HTML websites:</b> static HTML sites (like BlagTool) can be repaired by a GitHub/zip adapter using Zaintok's HTML transformer — it maps each URL to its .html file, injects/replaces schema and Open Graph/Twitter tags without duplicating them, and never removes your own tags. Flow: preview diff first → your approval → commit/deploy → re-crawl to verify. FAQ sections are only added after you approve real answers.
+      <b>HTML websites:</b> static HTML sites (like BlagTool) can be auto-repaired below — upload the website ZIP, review the preview diff, approve, and download the repaired ZIP to deploy. It maps each URL to its .html file, injects/replaces schema and Open Graph/Twitter tags without duplicating them, and never removes your own tags. Your files never leave this browser. FAQ sections are only added after you approve real answers.
     </div>
     {pack.estimatedScores&&<div className="scan-summary">
       <div><b>{pack.currentScores?.seo ?? '—'} → {pack.estimatedScores.seo}/100</b><span>SEO score (estimate)</span></div>
@@ -210,6 +309,7 @@ function RepairPackSection({pack}:{pack:any}) {
       {pack.llmsTxt?.content&&<button type="button" style={btn} onClick={()=>downloadText('llms.txt',pack.llmsTxt.content)}>Download llms.txt</button>}
     </div>
     {copied&&copied!=='llms.txt'&&<p className="scan-disclaimer" style={{marginTop:8}}>{copied.includes('failed')?copied:`Copied: ${copied}`}</p>}
+    <HtmlAdapterPanel pack={pack}/>
 
     <article className="finding-detail" style={{marginTop:14}}>
       <h4>llms.txt</h4>
