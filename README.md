@@ -186,3 +186,39 @@ author/date, citations, thin content, og:image — facts/content Zaintok does
 not invent). Deploy the repaired ZIP (e.g. Cloudflare Pages direct upload),
 then re-crawl to verify. Selecting the website folder instead of a ZIP uses
 the same core.
+
+### SaaS Foundation Phase 1 (accounts, websites, usage)
+
+Real customer accounts on top of the existing crawl/repair engine:
+
+- **Auth** (`functions/api/auth.ts`, `functions/_lib/auth.ts`): signup/login/
+  logout/me. Passwords are PBKDF2-SHA256 (100k iterations, random salt) via
+  WebCrypto — never stored in plaintext. Sessions are random 32-byte tokens;
+  only their SHA-256 hash is stored, in an HttpOnly Secure SameSite=Lax
+  cookie (7 days). Mutating requests must be same-origin. Basic fixed-window
+  rate limiting (10 login/signup attempts per email per 15 minutes).
+  Email verification and password reset are **not** implemented yet (no email
+  provider configured) and the UI says so.
+- **Websites** (`functions/api/websites.ts`, session required): add/list/
+  delete own websites, free-plan limit enforced, duplicates rejected,
+  cross-user access returns 404. Ownership verification by
+  `<meta name="zaintok-verification" content="…">` on the homepage or
+  `/.well-known/zaintok-verification.txt`, fetched SSRF-safely with caps.
+  Only verified websites may use repair actions in the UI; the existing
+  admin-key Auto-Repair Workspace and signed WordPress queue are unchanged.
+- **Plans/usage**: Free = 1 website, 10 crawls/month, 50 pages/crawl.
+  Pro/Business limits exist in code as placeholders; payments are not
+  enabled and the UI shows them as coming soon (no fake checkout).
+  Signed-in dashboard crawls increment `usage:<userId>:<yyyy-mm>` and are
+  blocked at the limit; anonymous API crawls remain allowed in Phase 1,
+  while the dashboard UI requires sign-in before a full crawl.
+- **Storage**: the existing `WP_REPAIR_QUEUE` KV binding with namespaced
+  keys (`user:`, `user-email:`, `session:`, `website:<userId>:`, `usage:`,
+  `ratelimit:`) — Phase 1 needs **no new Cloudflare binding or secret**.
+  KV is eventually consistent, so rate limits/usage counters are
+  best-effort brakes, not billing-grade guarantees.
+
+Next SaaS steps: email verification + password reset (needs an email
+provider), Stripe billing for Pro/Business, D1 migration for users/websites/
+usage before charging money, stronger rate limiting (Cloudflare WAF/Turnstile),
+per-user repair history tied to verified websites, monitoring/reports.

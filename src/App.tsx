@@ -1,4 +1,5 @@
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
+import AccountView from './AccountView'
 import { unzipSync, zipSync } from 'fflate'
 import { MAX_ZIP_BYTES, repairSiteEntries } from '../functions/_lib/zip-repair'
 import {
@@ -15,6 +16,7 @@ const nav = [
   { label: 'AI Repair Center', icon: WandSparkles },
   { label: 'GEO & AEO', icon: Bot },
   { label: 'Reports', icon: BarChart3 },
+  { label: 'Account', icon: LockKeyhole },
 ]
 const metrics = [
   { label: 'Websites connected', value: '—', note: 'Connect your first website', icon: Globe2 },
@@ -493,6 +495,11 @@ export default function App() {
   const [repairSecretVersion, setRepairSecretVersion] = useState<number | null>(null)
   const [repairHistory, setRepairHistory] = useState<any[]>([])
   const [repairHistoryLoaded, setRepairHistoryLoaded] = useState(false)
+  const [accountUser, setAccountUser] = useState<any>(null)
+  const [accountUsage, setAccountUsage] = useState<any>(null)
+  useEffect(() => {
+    fetch('/api/auth').then(async r => { if (r.ok) { const d = await r.json(); setAccountUser(d.user); setAccountUsage(d.usage) } }).catch(() => {})
+  }, [])
   async function repairRequest(payload:any) {
     if (!repairAdminKey.trim()) throw new Error('Enter the private INTEGRATION_ADMIN_KEY first.')
     const response = await fetch('/api/repairs', {method:'POST',headers:{'Content-Type':'application/json','X-Zaintok-Admin-Key':repairAdminKey},body:JSON.stringify({site_url:repairSiteUrl,...payload})})
@@ -592,6 +599,7 @@ export default function App() {
   }
   const isOverview = active === 'Overview'
   async function crawlWebsite() {
+    if (!accountUser) { setActive('Account'); setNotice('Sign in or create a free account to run a full website crawl.'); return }
     const normalized = url.trim()
     if (!/^https?:\/\/.+\..+/.test(normalized)) {
       setNotice('Please enter a valid website URL, including https://')
@@ -661,7 +669,7 @@ export default function App() {
       <div className="sidebar-bottom">
         <button className="nav-item" onClick={() => setActive('Settings')}><Settings size={18}/>Settings</button>
         <div className="help-card"><div className="help-icon"><CircleHelp size={18}/></div><b>Need a hand?</b><p>Explore the Zaintok workspace preview.</p><button onClick={() => setNotice('Help center will be available in a future release.')}>Visit help center <ArrowUpRight size={14}/></button></div>
-        <div className="profile"><div className="avatar">Z</div><div><b>Workspace owner</b><small>Free preview</small></div><ChevronDown size={16}/></div>
+        <button className="profile" style={{background:'none',border:0,borderTop:'1px solid #ffffff15',width:'100%',textAlign:'left',cursor:'pointer'}} onClick={() => setActive('Account')}><div className="avatar">{accountUser ? accountUser.name.slice(0,1).toUpperCase() : 'Z'}</div><div><b>{accountUser ? accountUser.name : 'Sign in'}</b><small>{accountUser ? String(accountUser.plan).toUpperCase() + ' plan' : 'Free account'}</small></div><ChevronDown size={16}/></button>
       </div>
     </aside>
     {menuOpen && <div className="scrim" onClick={() => setMenuOpen(false)} />}
@@ -919,7 +927,7 @@ export default function App() {
             <section className="repair-safety-note"><LockKeyhole size={17}/><div><b>Important: approval is not execution</b><p>Approvals are currently saved only in this open browser session. This build does not write to your website, create backups, apply changes, verify fixes, or roll back edits. Those require a secure site connection and write-enabled integration. No website content has been modified.</p></div></section>
           </>;
         })()}
-      </div> : active === 'GEO & AEO' ? <GeoAeoView result={crawlResult} onGoAudit={() => setActive('Site Audit')} /> : <div className="content placeholder-view"><div className="eyebrow"><Sparkles size={14}/> ZAINTOK WORKSPACE</div><h1>{active}</h1><p className="subhead">This module is part of the Zaintok product roadmap.</p><div className="coming-card"><div className="coming-icon"><WandSparkles size={25}/></div><h2>Coming in the next build</h2><p>The {active} module is not connected in this frontend preview yet. Core scanning, diagnosis and repair services will be developed next.</p><button onClick={() => setActive('Overview')}>Back to overview</button></div></div>}
+      </div> : active === 'Account' ? <AccountView user={accountUser} usage={accountUsage} onAuthChange={(u:any,us:any)=>{setAccountUser(u);setAccountUsage(us)}} /> : active === 'GEO & AEO' ? <GeoAeoView result={crawlResult} onGoAudit={() => setActive('Site Audit')} /> : <div className="content placeholder-view"><div className="eyebrow"><Sparkles size={14}/> ZAINTOK WORKSPACE</div><h1>{active}</h1><p className="subhead">This module is part of the Zaintok product roadmap.</p><div className="coming-card"><div className="coming-icon"><WandSparkles size={25}/></div><h2>Coming in the next build</h2><p>The {active} module is not connected in this frontend preview yet. Core scanning, diagnosis and repair services will be developed next.</p><button onClick={() => setActive('Overview')}>Back to overview</button></div></div>}
     </main>
   </div>
 }

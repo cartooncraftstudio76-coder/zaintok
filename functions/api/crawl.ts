@@ -1,6 +1,7 @@
 import { buildRepairPack } from "../_lib/repair-pack";
+import { getSessionUser, recordCrawlUsage, type SaasEnv } from "../_lib/auth";
 
-type PagesContext = { request: Request };
+type PagesContext = { request: Request; env?: SaasEnv };
 
 const MAX_PAGES = 50;
 const MAX_HTML_BYTES = 1_000_000;
@@ -332,7 +333,17 @@ function pageScores(page:any,aiAccessRatio:number,llmsValid:boolean){
   return{seo,geo,aeo,gaps:gaps.slice(0,8)};
 }
 
-export const onRequestPost = async ({request}: PagesContext) => {
+export const onRequestPost = async ({request, env}: PagesContext) => {
+  // SaaS usage: signed-in dashboard crawls count against the plan limit.
+  // Anonymous API crawls remain allowed in Phase 1 (documented in README);
+  // the dashboard UI requires sign-in before starting a crawl.
+  if (env?.WP_REPAIR_QUEUE && request.headers.get("Cookie")?.includes("zaintok_session=")) {
+    const user = await getSessionUser(request, env);
+    if (user) {
+      const limitError = await recordCrawlUsage(env.WP_REPAIR_QUEUE, user);
+      if (limitError) return Response.json({error: limitError},{status:429});
+    }
+  }
   try {
     const body = await request.json() as {url?: string; maxPages?: number};
     if (typeof body.url !== "string" || body.url.length > 2048) return Response.json({error:"Enter a valid website URL."},{status:400});

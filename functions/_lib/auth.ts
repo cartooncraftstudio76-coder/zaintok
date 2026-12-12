@@ -1,0 +1,182 @@
+// Zaintok SaaS foundation (Phase 1): accounts, sessions, websites, usage.
+// Storage: the existing WP_REPAIR_QUEUE KV binding with namespaced keys, so
+// Phase 1 needs no new Cloudflare binding. KV is eventually consistent, so
+// counters/limits are best-effort (see README) — migrate to D1 for billing.
+
+export interface SaasKV {
+  get(key: string): Promise<string | null>;
+  put(key: string, value: string, options?: { expirationTtl?: number }): Promise<void>;
+  delete(key: string): Promise<void>;
+  list(options: { prefix: string }): Promise<{ keys: { name: string }[] }>;
+}
+export interface SaasEnv { WP_REPAIR_QUEUE?: SaasKV }
+
+export type PlanId = "free" | "pro" | "business";
+export const PLANS: Record<PlanId, { label: string; websites: number; crawlsPerMonth: number; maxPagesPerCrawl: number }> = {
+  free: { label: "Free", websites: 1, crawlsPerMonth: 10, maxPagesPerCrawl: 50 },
+  // Placeholder limits only — payments are not enabled yet.
+  pro: { label: "Pro", websites: 5, crawlsPerMonth: 100, maxPagesPerCrawl: 50 },
+  business: { label: "Business", websites: 20, crawlsPerMonth: 500, maxPagesPerCrawl: 50 },
+};
+
+export interface UserRecord {
+  id: string; name: string; email: string; plan: PlanId; createdAt: string;
+  password: { algo: "PBKDF2-SHA256"; iterations: number; salt: string; hash: string };
+}
+export interface WebsiteRecord {
+  id: string; userId: string; url: string; name: string; createdAt: string;
+  verificationToken: string; verifiedAt: string | null;
+}
+
+export const SESSION_COOKIE = "zaintok_session";
+const SESSION_TTL_SECONDS = 7 * 24 * 60 * 60;
+const PBKDF2_ITERATIONS = 100_000;
+
+export function json(data: unknown, status = 200, extraHeaders: Record<string, string> = {}) {
+  return Response.json(data, { status, headers: { "Cache-Control": "no-store", ...extraHeaders } });
+}
+export function requireKv(env: SaasEnv): SaasKV {
+  if (!env.WP_REPAIR_QUEUE) throw new Error("Account storage is not configured on the server.");
+  return env.WP_REPAIR_QUEUE;
+}
+// Mutating browser requests must be same-origin (CSRF defence alongside
+// SameSite=Lax cookies). Non-browser clients must send a matching Origin.
+export function sameOrigin(request: Request): boolean {
+  const origin = request.headers.get("Origin");
+  if (!origin) return false;
+  try { return new URL(origin).origin === new URL(request.url).origin; } catch { return false; }
+}
+
+const enc = new TextEncoder();
+function toHex(buf: ArrayBuffer | Uint8Array): string {
+  return [...new Uint8Array(buf as ArrayBuffer)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+function fromHex(hex: string): Uint8Array {
+  const out = new Uint8Array(hex.length / 2);
+  for (let i = 0; i < out.length; i++) out[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+  return out;
+}
+export async function sha256Hex(value: string): Promise<string> {
+  return toHex(await crypto.subtle.digest("SHA-256", enc.encode(value)));
+}
+export function randomHex(bytes = 32): string {
+  return toHex(crypto.getRandomValues(new Uint8Array(bytes)));
+}
+export function constantTimeEqual(a: string, b: string): boolean {
+  if (!a || a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return diff === 0;
+}
+async function pbkdf2(password: string, saltHex: string, iterations: number): Promise<string> {
+  const key = await crypto.subtle.importKey("raw", enc.encode(password), "PBKDF2", false, ["deriveBits"]);
+  const bits = await crypto.subtle.deriveBits(
+    { name: "PBKDF2", hash: "SHA-256", salt: fromHex(saltHex) as BufferSource, iterations }, key, 256);
+  return toHex(bits);
+}
+export async function hashPassword(password: string) {
+  const salt = randomHex(16);
+  return { algo: "PBKDF2-SHA256" as const, iterations: PBKDF2_ITERATIONS, salt, hash: await pbkdf2(password, salt, PBKDF2_ITERATIONS) };
+}
+export async function verifyPassword(password: string, stored: UserRecord["password"]): Promise<boolean> {
+  return constantTimeEqual(await pbkdf2(password, stored.salt, stored.iterations), stored.hash);
+}
+
+export function normalizeEmail(value: unknown): string {
+  if (typeof value !== "string") throw new Error("A valid email address is required.");
+  const email = value.trim().toLowerCase();
+  if (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) throw new Error("A valid email address is required.");
+  return email;
+}
+
+// Basic fixed-window rate limit. Returns false when the limit is exceeded.
+// KV eventual consistency means this is a brake, not a hard guarantee.
+export async function rateLimit(kv: SaasKV, action: string, identityHash: string, limit = 10, windowSeconds = 900): Promise<boolean> {
+  const window = Math.floor(Date.now() / (windowSeconds * 1000));
+  const key = `ratelimit:${action}:${identityHash}:${window}`;
+  const count = Number((await kv.get(key)) || "0");
+  if (count >= limit) return false;
+  await kv.put(key, String(count + 1), { expirationTtl: windowSeconds * 2 });
+  return true;
+}
+
+export async function getUserByEmail(kv: SaasKV, email: string): Promise<UserRecord | null> {
+  const id = await kv.get(`user-email:${await sha256Hex(email)}`);
+  if (!id) return null;
+  const raw = await kv.get(`user:${id}`);
+  return raw ? (JSON.parse(raw) as UserRecord) : null;
+}
+export function publicUser(user: UserRecord) {
+  return { id: user.id, name: user.name, email: user.email, plan: user.plan, createdAt: user.createdAt };
+}
+
+export async function createSession(kv: SaasKV, userId: string): Promise<string> {
+  const token = randomHex(32);
+  const expiresAt = new Date(Date.now() + SESSION_TTL_SECONDS * 1000).toISOString();
+  await kv.put(`session:${await sha256Hex(token)}`, JSON.stringify({ userId, expiresAt }), { expirationTtl: SESSION_TTL_SECONDS });
+  return token;
+}
+export function sessionCookie(token: string): string {
+  return `${SESSION_COOKIE}=${token}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${SESSION_TTL_SECONDS}`;
+}
+export function clearSessionCookie(): string {
+  return `${SESSION_COOKIE}=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0`;
+}
+export function sessionTokenFromRequest(request: Request): string | null {
+  const cookie = request.headers.get("Cookie") || "";
+  for (const part of cookie.split(";")) {
+    const [name, ...rest] = part.trim().split("=");
+    if (name === SESSION_COOKIE && rest.join("=")) return rest.join("=");
+  }
+  return null;
+}
+export async function getSessionUser(request: Request, env: SaasEnv): Promise<UserRecord | null> {
+  const token = sessionTokenFromRequest(request);
+  if (!token || !env.WP_REPAIR_QUEUE) return null;
+  const raw = await env.WP_REPAIR_QUEUE.get(`session:${await sha256Hex(token)}`);
+  if (!raw) return null;
+  const session = JSON.parse(raw) as { userId: string; expiresAt: string };
+  if (new Date(session.expiresAt).getTime() <= Date.now()) return null;
+  const userRaw = await env.WP_REPAIR_QUEUE.get(`user:${session.userId}`);
+  return userRaw ? (JSON.parse(userRaw) as UserRecord) : null;
+}
+
+// ---- Usage ----
+export function usageMonth(date = new Date()): string {
+  return `${date.getUTCFullYear()}-${String(date.getUTCMonth() + 1).padStart(2, "0")}`;
+}
+export async function getUsage(kv: SaasKV, user: UserRecord) {
+  const month = usageMonth();
+  const crawls = Number((await kv.get(`usage:${user.id}:${month}`)) || "0");
+  const limits = PLANS[user.plan] || PLANS.free;
+  return { month, crawls, limits: { websites: limits.websites, crawlsPerMonth: limits.crawlsPerMonth, maxPagesPerCrawl: limits.maxPagesPerCrawl } };
+}
+// Returns an error message when the monthly crawl limit is reached.
+export async function recordCrawlUsage(kv: SaasKV, user: UserRecord): Promise<string | null> {
+  const usage = await getUsage(kv, user);
+  if (usage.crawls >= usage.limits.crawlsPerMonth) {
+    return `Your ${PLANS[user.plan].label} plan includes ${usage.limits.crawlsPerMonth} crawls per month and this month's limit is reached.`;
+  }
+  await kv.put(`usage:${user.id}:${usage.month}`, String(usage.crawls + 1), { expirationTtl: 70 * 24 * 60 * 60 });
+  return null;
+}
+
+// ---- Websites ----
+export async function listWebsites(kv: SaasKV, userId: string): Promise<WebsiteRecord[]> {
+  const { keys } = await kv.list({ prefix: `website:${userId}:` });
+  const sites: WebsiteRecord[] = [];
+  for (const key of keys) {
+    const raw = await kv.get(key.name);
+    if (raw) sites.push(JSON.parse(raw) as WebsiteRecord);
+  }
+  return sites.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+}
+export function publicWebsite(site: WebsiteRecord) {
+  return {
+    id: site.id, url: site.url, name: site.name, createdAt: site.createdAt,
+    verified: Boolean(site.verifiedAt), verifiedAt: site.verifiedAt,
+    verificationToken: site.verificationToken,
+    verificationMetaTag: `<meta name="zaintok-verification" content="${site.verificationToken}">`,
+    verificationFilePath: "/.well-known/zaintok-verification.txt",
+  };
+}
