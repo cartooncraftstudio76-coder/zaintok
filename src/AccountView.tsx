@@ -290,9 +290,9 @@ export default function AccountView({ user, usage, onAuthChange }: {
         : 'Payments are not enabled yet — no checkout, no card required.'}</p></div>
         <span className="workflow-badge"><ShieldCheck size={12}/> PHASE 3</span></div>
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(200px,1fr))', gap: 12, marginTop: 14 }}>
-        {([['free', 'Free', '1 website · 10 crawls/month · 50 pages per crawl'],
-          ['pro', 'Pro', '5 websites · 100 crawls/month'],
-          ['business', 'Business', '20 websites · 500 crawls/month']] as const).map(([id, plan, detail]) =>
+        {([['free', 'Free', '$0/month · 1 website · 10 crawls/month · 50 pages per crawl'],
+          ['pro', 'Pro', '$9/month · 5 websites · 100 crawls/month'],
+          ['business', 'Business', '$29/month · 20 websites · 500 crawls/month']] as const).map(([id, plan, detail]) =>
           <div key={id} style={{ border: '1px solid #edf0f7', borderRadius: 12, padding: 14 }}>
             <b>{plan}</b><span style={{ float: 'right', fontSize: 9, fontWeight: 700, color: '#7973d5' }}>
               {user?.plan === id ? 'YOUR PLAN' : id === 'free' ? 'AVAILABLE' : (billing?.paddleConfigured || billing?.configured) ? 'UPGRADE' : 'COMING SOON'}</span>
