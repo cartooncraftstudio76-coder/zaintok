@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import AccountView from './AccountView'
 import LandingPage from './LandingPage'
+import LegalPageView, { legalPageFromSearch } from './LegalPages'
 import { unzipSync, zipSync } from 'fflate'
 import { MAX_ZIP_BYTES, repairSiteEntries } from '../functions/_lib/zip-repair'
 import {
@@ -673,6 +674,8 @@ export default function App() {
       setScanning(false)
     }
   }
+  const legalPage = legalPageFromSearch(window.location.search)
+  if (legalPage) return <LegalPageView page={legalPage} />
   if (!authChecked && !showApp) return <div className="landing-splash">Loading Zaintok…</div>
   if (!accountUser && !showApp) return <LandingPage
     onGetStarted={() => { setActive('Account'); setShowApp(true) }}
@@ -777,7 +780,7 @@ export default function App() {
         <div className="section-heading"><div><h3>Workspace overview</h3><p>Your website performance at a glance</p></div><span className="muted-label">AWAITING FIRST SCAN</span></div>
         <div className="metric-grid">{metrics.map((m,i)=><div className="metric-card" key={m.label}><div className="metric-top"><span>{m.label}</span><div className={`metric-icon tone-${i}`}><m.icon size={17}/></div></div><strong>{m.value}</strong><small>{m.note}</small></div>)}</div>
         <div className="lower-grid"><section className="panel workflow-panel"><div className="panel-heading"><div><h3>How Zaintok works</h3><p>A safer workflow for website improvement</p></div><span className="workflow-badge">4-STEP WORKFLOW</span></div><div className="workflow-list">{steps.map((s,i)=><div className="workflow-step" key={s[0]}><div className="step-number">{s[0]}</div><div className="step-copy"><b>{s[1]}</b><small>{s[2]}</small></div>{i < 3 && <div className="step-line"/>}</div>)}</div></section><section className="panel activity-panel"><div className="panel-heading"><div><h3>Recent activity</h3><p>Your latest workspace updates</p></div><button className="more-button">•••</button></div><div className="empty-activity"><div className="empty-icon"><Activity size={22}/></div><b>No activity yet</b><p>Connect a website to start building your activity history.</p></div></section></div>
-        <footer>© 2026 Zaintok <span>SCAN · FIX · GROW</span><a href="#top">Privacy · Terms</a></footer>
+        <footer>© 2026 Zaintok <span>SCAN · FIX · GROW</span><span><a href="/?page=terms">Terms</a> · <a href="/?page=privacy">Privacy</a> · <a href="/?page=refund">Refunds</a></span></footer>
       </div> : active === 'Site Audit' ? <div className="content placeholder-view">
         <div className="eyebrow"><Globe2 size={14}/> FULL WEBSITE AUDIT</div>
         <h1>Site Audit</h1>

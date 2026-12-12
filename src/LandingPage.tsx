@@ -182,6 +182,7 @@ export default function LandingPage({ onGetStarted, onSignIn }: { onGetStarted: 
       <p>AI SEO auto-repair with approval. Scores are readiness signals, not ranking guarantees.</p>
       <nav aria-label="Footer">
         <a href="#features">Features</a><a href="#pricing">Pricing</a><a href="#faq">FAQ</a>
+        <a href="/?page=terms">Terms of Service</a><a href="/?page=privacy">Privacy Policy</a><a href="/?page=refund">Refund Policy</a>
         <button type="button" onClick={onSignIn}>Sign in</button>
       </nav>
     </footer>

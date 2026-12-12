@@ -214,6 +214,7 @@ export default function AccountView({ user, usage, onAuthChange }: {
         {mode === 'login' && <button onClick={() => setMode('forgot')} style={{ border: 0, background: 'none', color: '#4c3fd6', cursor: 'pointer', fontSize: 12 }}>
           Forgot password?
         </button>}
+        {mode === 'signup' && <small style={{ color: '#929bb1' }}>By creating an account you agree to our <a href="/?page=terms">Terms of Service</a>, <a href="/?page=privacy">Privacy Policy</a> and <a href="/?page=refund">Refund Policy</a>.</small>}
         <small style={{ color: '#929bb1' }}>{billing?.emailConfigured
           ? 'We email a verification link when you sign up. Your account works while verification is pending.'
           : 'Email sending is not configured by the admin yet, so verification and reset emails cannot be sent right now. Accounts still work.'}</small>

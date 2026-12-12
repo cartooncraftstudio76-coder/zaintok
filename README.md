@@ -367,3 +367,18 @@ WordPress (Shopify/Wix/GitHub deploy).
 ## Public landing page
 
 Logged-out visitors at `/` see the public landing page (`src/LandingPage.tsx`): hero with a free website score check (anonymous `POST /api/crawl`, max 10 pages, scores + top issues), features, how-it-works, pricing (Free $0 / Pro $9 / Business $29) and FAQ. Signed-in users go straight to the dashboard; `?app`, `?verify_token=`, `?reset_token=` and `?billing=` open the app/account view directly. Landing CTAs open the Account signup view. Paddle checkout activates from the Account plans section once the Paddle env vars are configured; until then pricing is shown honestly with no checkout.
+
+## Legal pages
+
+Terms of Service (`?page=terms`), Privacy Policy (`?page=privacy`) and
+Refund Policy (`?page=refund`) are public pages (no login required),
+linked from the landing footer, the in-app footer and the signup form.
+Seller is stated honestly as Muhammed Abid trading as Zaintok (individual /
+sole trader, no invented address or company registration). They cover
+Free/Pro $9/Business $29 pricing, Paddle as merchant of record (payment,
+tax, invoices, refunds), approval-based repairs, no ranking/AI-citation
+guarantee, a 14-day first-purchase money-back policy, and privacy
+(account/website/crawl data in Cloudflare KV, session cookie only, Resend
+email when configured, payment data handled by Paddle, deletion on
+request). Effective 12 December 2026. Content lives in
+`src/legal-content.ts`, view in `src/LegalPages.tsx`.
