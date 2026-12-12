@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Zaintok Safe SEO Repair Bridge
  * Description: Authenticated REST bridge for Zaintok SEO metadata preview, backup, apply and rollback.
- * Version: 1.2.5
+ * Version: 1.2.6
  * Author: Zaintok
  */
 
@@ -17,7 +17,15 @@ final class Zaintok_Safe_Repair_Bridge {
         add_filter('cron_schedules', [__CLASS__, 'cron_schedules']);
         add_action('zaintok_process_repair_queue', [__CLASS__, 'process_repair_queue']);
         add_action('admin_post_zaintok_sync_now', [__CLASS__, 'handle_sync_now']);
+        add_action('wp_head', [__CLASS__, 'verification_meta'], 1);
         if (!wp_next_scheduled('zaintok_process_repair_queue')) wp_schedule_event(time() + 60, 'zaintok_five_minutes', 'zaintok_process_repair_queue');
+    }
+
+    public static function verification_meta() {
+        $token = trim((string) get_option('zaintok_verification_token', ''));
+        if ($token !== '' && preg_match('/^zaintok-verify-[a-f0-9]{16,64}$/', $token)) {
+            echo '<meta name="zaintok-verification" content="' . esc_attr($token) . '">' . "\n";
+        }
     }
 
     public static function cron_schedules($schedules) {
@@ -39,6 +47,10 @@ final class Zaintok_Safe_Repair_Bridge {
             $new_endpoint = isset($_POST['zaintok_agent_endpoint']) ? esc_url_raw(trim(wp_unslash($_POST['zaintok_agent_endpoint']))) : '';
             $new_secret = isset($_POST['zaintok_agent_secret']) ? trim((string) wp_unslash($_POST['zaintok_agent_secret'])) : '';
             $saved_secret = (string) get_option('zaintok_agent_secret', '');
+            $new_token = isset($_POST['zaintok_verification_token']) ? trim((string) wp_unslash($_POST['zaintok_verification_token'])) : '';
+            if ($new_token === '' || preg_match('/^zaintok-verify-[a-f0-9]{16,64}$/', $new_token)) {
+                update_option('zaintok_verification_token', $new_token, false);
+            }
             if ($new_secret === '') $new_secret = $saved_secret;
             $parsed = wp_parse_url($new_endpoint);
             if (!$parsed || empty($parsed['scheme']) || $parsed['scheme'] !== 'https' || empty($parsed['host']) || !empty($parsed['user']) || !empty($parsed['pass']) || !empty($parsed['port']) || strlen($new_secret) < 32) {
@@ -74,7 +86,9 @@ final class Zaintok_Safe_Repair_Bridge {
         echo '<form method="post">';
         wp_nonce_field('zaintok_agent_save');
         echo '<table class="form-table"><tr><th><label for="zaintok_agent_endpoint">Handshake endpoint</label></th><td><input class="regular-text" id="zaintok_agent_endpoint" name="zaintok_agent_endpoint" type="url" value="' . esc_attr($endpoint) . '" placeholder="https://YOUR-ZAINTOK.pages.dev/api/wordpress/agent/handshake" required></td></tr>';
-        echo '<tr><th><label for="zaintok_agent_secret">Signing secret</label></th><td><input class="regular-text" id="zaintok_agent_secret" name="zaintok_agent_secret" type="password" value="" minlength="32" autocomplete="new-password"><p class="description">Keep this secret private. It must match Zaintok WP_AGENT_SECRET.</p></td></tr></table>';
+        echo '<tr><th><label for="zaintok_agent_secret">Signing secret</label></th><td><input class="regular-text" id="zaintok_agent_secret" name="zaintok_agent_secret" type="password" value="" minlength="32" autocomplete="new-password"><p class="description">Keep this secret private. It must match Zaintok WP_AGENT_SECRET.</p></td></tr>';
+        $verification_token = (string) get_option('zaintok_verification_token', '');
+        echo '<tr><th><label for="zaintok_verification_token">Ownership verification token</label></th><td><input class="regular-text" id="zaintok_verification_token" name="zaintok_verification_token" type="text" value="' . esc_attr($verification_token) . '" placeholder="zaintok-verify-..."><p class="description">Paste the token from your Zaintok Account page, save, then click Verify ownership there. This adds a verification meta tag to your homepage head.</p></td></tr></table>';
         echo '<p><button class="button button-primary" name="zaintok_agent_save" value="1">Save connection</button></p></form>';
         echo '<form method="post">';
         wp_nonce_field('zaintok_agent_test');
@@ -119,7 +133,7 @@ final class Zaintok_Safe_Repair_Bridge {
 
     private static function send_signed_status() {
         $seo = defined('RANK_MATH_VERSION') ? 'Rank Math' : (defined('WPSEO_VERSION') ? 'Yoast SEO' : 'none');
-        $payload = ['plugin' => 'Zaintok Safe SEO Repair Bridge', 'version' => '1.2.5', 'wordpress' => get_bloginfo('version'), 'php' => PHP_VERSION, 'seo_plugin' => $seo, 'queue_worker' => 'available', 'sent_at' => gmdate('c')];
+        $payload = ['plugin' => 'Zaintok Safe SEO Repair Bridge', 'version' => '1.2.6', 'wordpress' => get_bloginfo('version'), 'php' => PHP_VERSION, 'seo_plugin' => $seo, 'queue_worker' => 'available', 'sent_at' => gmdate('c')];
         return self::queue_request('heartbeat', '', $payload);
     }
 
@@ -348,7 +362,7 @@ final class Zaintok_Safe_Repair_Bridge {
         return rest_ensure_response([
             'ok' => true,
             'plugin' => 'Zaintok Safe SEO Repair Bridge',
-            'version' => '1.2.5',
+            'version' => '1.2.6',
             'queued_repairs' => true,
             'seo_plugin' => $seo_plugin,
             'can_edit_posts' => current_user_can('edit_posts'),
