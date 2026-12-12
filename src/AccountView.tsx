@@ -124,7 +124,9 @@ export default function AccountView({ user, usage, onAuthChange }: {
           </div>
           {!site.verified && <div style={{ fontSize: 12, color: '#65738d', lineHeight: 1.7, marginTop: 8 }}>
             <p>Prove this website is yours — choose one:</p>
-            <p>1. Add this tag inside your homepage <code>&lt;head&gt;</code>, deploy, then click Verify:</p>
+            <p><b>WordPress:</b> paste this token in <b>Settings → Zaintok Connection → Ownership verification token</b> in the Zaintok plugin, click <b>Save connection</b>, then <b>Sync now</b> in the plugin, then click Verify ownership here:</p>
+            <code style={{ display: 'block', overflowWrap: 'anywhere' }}>{site.verificationToken}</code>
+            <p>1. Or add this tag inside your homepage <code>&lt;head&gt;</code>, deploy, then click Verify:</p>
             <code style={{ display: 'block', overflowWrap: 'anywhere' }}>{site.verificationMetaTag}</code>
             <p>2. Or create the file <code>{site.verificationFilePath}</code> containing only:</p>
             <code style={{ display: 'block', overflowWrap: 'anywhere' }}>{site.verificationToken}</code>

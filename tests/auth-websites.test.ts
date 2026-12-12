@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { onRequestGet as authGet, onRequestPost as authPost } from "../functions/api/auth";
 import { onRequestGet as websitesGet, onRequestPost as websitesPost } from "../functions/api/websites";
+import { normalizeSiteUrl, siteKey } from "../functions/_lib/repair-queue";
 
 class MemoryKV {
   values = new Map<string, string>();
@@ -117,6 +118,33 @@ describe("SaaS websites", () => {
     vi.stubGlobal("fetch", async (url: string) => String(url).includes(".well-known")
       ? new Response("not found", { status: 404 })
       : new Response(`<html><head><meta name="zaintok-verification" content="${site.verificationToken}"></head></html>`, { status: 200, headers: { "content-type": "text/html" } }));
+    const ok = await websitesPost({ request: req("/api/websites", { action: "verify", id: site.id }, cookie), env: e });
+    expect(ok.status).toBe(200);
+    expect((await ok.json()).website.verified).toBe(true);
+  });
+
+  it("verifies via signed plugin heartbeat token even when homepage fetch is challenge-blocked", async () => {
+    const e = env();
+    const { cookie } = await signup(e);
+    const add = await websitesPost({ request: req("/api/websites", { action: "add", url: "https://challenge.example.com" }, cookie), env: e });
+    const site = (await add.json()).website;
+    // Hosting challenge: every server fetch returns a challenge page, no token.
+    vi.stubGlobal("fetch", async () => new Response("<html><script src=\"/aes.js\"></script></html>", { status: 200, headers: { "content-type": "text/html" } }));
+
+    const statusKey = `site:${await siteKey(normalizeSiteUrl("https://challenge.example.com/"))}`;
+    // Mismatched token in heartbeat must not verify.
+    await e.WP_REPAIR_QUEUE.put(statusKey, JSON.stringify({
+      siteUrl: "https://challenge.example.com",
+      pluginStatus: { verification_token: "zaintok-verify-00000000000000000000000000000000" },
+    }));
+    const mismatch = await websitesPost({ request: req("/api/websites", { action: "verify", id: site.id }, cookie), env: e });
+    expect(mismatch.status).toBe(422);
+
+    // Correct token from the HMAC-signed heartbeat verifies without any fetch success.
+    await e.WP_REPAIR_QUEUE.put(statusKey, JSON.stringify({
+      siteUrl: "https://challenge.example.com",
+      pluginStatus: { verification_token: site.verificationToken },
+    }));
     const ok = await websitesPost({ request: req("/api/websites", { action: "verify", id: site.id }, cookie), env: e });
     expect(ok.status).toBe(200);
     expect((await ok.json()).website.verified).toBe(true);

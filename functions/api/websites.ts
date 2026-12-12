@@ -3,6 +3,7 @@ import {
   requireKv, sameOrigin, type SaasEnv, type WebsiteRecord,
 } from "../_lib/auth";
 import { validateUrl } from "./crawl";
+import { normalizeSiteUrl, siteKey } from "../_lib/repair-queue";
 
 type Ctx = { request: Request; env: SaasEnv };
 
@@ -52,6 +53,32 @@ async function fetchCapped(url: string, origin: string): Promise<string | null> 
     return new TextDecoder().decode(merged);
   }
   return null;
+}
+
+// Signed-plugin verification: the WordPress plugin sends the admin-entered
+// ownership token inside its HMAC-signed heartbeat (per-site secret), stored
+// at site:<siteKey>. This proves ownership even when a hosting challenge
+// (e.g. InfinityFree) blocks server-side homepage fetches.
+async function pluginTokenVerified(kv: { get(key: string): Promise<string | null> }, site: WebsiteRecord): Promise<boolean> {
+  const candidates = new Set<string>([site.url]);
+  try {
+    const u = new URL(site.url);
+    candidates.add(u.origin);
+    candidates.add(`${u.origin}/`);
+    const altHost = u.hostname.startsWith("www.") ? u.hostname.slice(4) : `www.${u.hostname}`;
+    candidates.add(`${u.protocol}//${altHost}${u.pathname === "/" ? "" : u.pathname}`);
+  } catch { /* site.url was validated on add */ }
+  for (const candidate of candidates) {
+    let normalized: string;
+    try { normalized = normalizeSiteUrl(candidate); } catch { continue; }
+    const raw = await kv.get(`site:${await siteKey(normalized)}`);
+    if (!raw) continue;
+    try {
+      const status = JSON.parse(raw);
+      if (status?.pluginStatus?.verification_token === site.verificationToken) return true;
+    } catch { /* ignore corrupt status */ }
+  }
+  return false;
 }
 
 export const onRequestGet = async ({ request, env }: Ctx) => {
@@ -104,8 +131,8 @@ export const onRequestPost = async ({ request, env }: Ctx) => {
         return json({ ok: false, error: "Too many verification attempts. Please wait 15 minutes." }, 429);
       }
       const origin = new URL(site.url).origin;
-      const homepage = await fetchCapped(`${origin}/`, origin);
-      let verified = false;
+      let verified = await pluginTokenVerified(kv, site);
+      const homepage = verified ? null : await fetchCapped(`${origin}/`, origin);
       if (homepage) {
         for (const tag of homepage.match(/<meta\b[^>]*>/gi) || []) {
           const name = tag.match(/\bname\s*=\s*["']?([^\s"'/>]+)/i)?.[1];
@@ -118,7 +145,7 @@ export const onRequestPost = async ({ request, env }: Ctx) => {
         if (file && file.trim() === site.verificationToken) verified = true;
       }
       if (!verified) {
-        return json({ ok: false, error: "Verification token not found yet. Add the meta tag to your homepage <head> or upload the verification file, deploy, then try again." }, 422);
+        return json({ ok: false, error: "Verification token not found yet. WordPress: paste the token in the Zaintok plugin settings, save, click Sync now in the plugin, then try again. Other sites: add the meta tag to your homepage <head> or upload the verification file, deploy, then try again." }, 422);
       }
       site.verifiedAt = new Date().toISOString();
       await kv.put(`website:${user.id}:${site.id}`, JSON.stringify(site));
