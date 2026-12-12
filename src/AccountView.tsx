@@ -23,7 +23,17 @@ export default function AccountView({ user, usage, onAuthChange }: {
   const [siteUrl, setSiteUrl] = useState('')
 
   async function loadWebsites() {
-    try { setWebsites((await api('/api/websites')).websites || []) } catch { setWebsites([]) }
+    try {
+      const loaded = (await api('/api/websites')).websites || []
+      // Cloudflare KV is eventually consistent: a just-added website can be
+      // missing from the list for a few seconds. Merge instead of replacing
+      // so the new website (and its verification token) never disappears.
+      setWebsites(prev => {
+        const byId = new Map(prev.map((s: any) => [s.id, s]))
+        for (const site of loaded) byId.set(site.id, site)
+        return [...byId.values()]
+      })
+    } catch { /* keep current list */ }
   }
   useEffect(() => { if (user) loadWebsites() }, [user?.id])
 
@@ -46,8 +56,10 @@ export default function AccountView({ user, usage, onAuthChange }: {
   async function addWebsite() {
     setBusy('add'); setNotice('')
     try {
-      await api('/api/websites', { action: 'add', url: siteUrl })
-      setSiteUrl(''); await loadWebsites()
+      const data = await api('/api/websites', { action: 'add', url: siteUrl })
+      setSiteUrl('')
+      if (data.website) setWebsites(prev => [...prev.filter((s: any) => s.id !== data.website.id), data.website])
+      loadWebsites()
       setNotice('Website added. Verify ownership using the instructions below.')
     } catch (error) { setNotice(error instanceof Error ? error.message : 'Could not add website.') }
     finally { setBusy('') }
@@ -56,7 +68,8 @@ export default function AccountView({ user, usage, onAuthChange }: {
     setBusy(id + action); setNotice('')
     try {
       const data = await api('/api/websites', { action, id })
-      await loadWebsites()
+      if (action === 'delete') setWebsites(prev => prev.filter((s: any) => s.id !== id))
+      else if (data.website) setWebsites(prev => prev.map((s: any) => s.id === id ? data.website : s))
       setNotice(data.message || (action === 'delete' ? 'Website removed.' : 'Done.'))
     } catch (error) { setNotice(error instanceof Error ? error.message : 'Action failed.') }
     finally { setBusy('') }
