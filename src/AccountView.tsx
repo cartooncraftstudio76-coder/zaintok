@@ -11,6 +11,30 @@ async function api(path: string, body?: unknown) {
   return data
 }
 
+// Paddle.js overlay checkout (Paddle is merchant of record). Loaded lazily
+// only when the admin has configured Paddle; the plan itself is changed
+// server-side by the signed Paddle webhook, never by this browser code.
+let paddleReady: Promise<any> | null = null
+function loadPaddle(config: any): Promise<any> {
+  if ((window as any).Paddle) return Promise.resolve((window as any).Paddle)
+  if (!paddleReady) {
+    paddleReady = new Promise((resolve, reject) => {
+      const script = document.createElement('script')
+      script.src = 'https://cdn.paddle.com/paddle/v2/paddle.js'
+      script.onload = () => {
+        const paddle = (window as any).Paddle
+        if (!paddle) { reject(new Error('Paddle checkout failed to load.')); return }
+        if (config.environment === 'sandbox') paddle.Environment.set('sandbox')
+        paddle.Initialize({ token: config.clientToken })
+        resolve(paddle)
+      }
+      script.onerror = () => { paddleReady = null; reject(new Error('Paddle checkout failed to load.')) }
+      document.head.appendChild(script)
+    })
+  }
+  return paddleReady
+}
+
 export default function AccountView({ user, usage, onAuthChange }: {
   user: any; usage: any; onAuthChange: (user: any, usage: any) => void
 }) {
@@ -114,6 +138,20 @@ export default function AccountView({ user, usage, onAuthChange }: {
       const data = await api('/api/billing', { action, plan })
       if (data.url) window.location.href = data.url
     } catch (error) { setNotice(error instanceof Error ? error.message : 'Billing is unavailable.') }
+    finally { setBusy('') }
+  }
+  async function paddleCheckout(plan: string) {
+    if (!user || !billing?.paddle) return
+    setBusy('billing' + plan); setNotice('')
+    try {
+      const paddle = await loadPaddle(billing.paddle)
+      paddle.Checkout.open({
+        items: [{ priceId: billing.paddle.prices[plan], quantity: 1 }],
+        customer: { email: user.email },
+        customData: { userId: user.id },
+        settings: { successUrl: 'https://zaintok.pages.dev/?billing=success' },
+      })
+    } catch (error) { setNotice(error instanceof Error ? error.message : 'Paddle checkout is unavailable.') }
     finally { setBusy('') }
   }
   async function addWebsite() {
@@ -245,7 +283,9 @@ export default function AccountView({ user, usage, onAuthChange }: {
     </>}
 
     <section className="panel" style={{ marginTop: 14, padding: 18 }}>
-      <div className="panel-heading"><div><h3>Plans</h3><p>{billing?.configured
+      <div className="panel-heading"><div><h3>Plans</h3><p>{billing?.provider === 'paddle'
+        ? 'Upgrade securely with Paddle (merchant of record — taxes handled for you). Cancel anytime from Manage billing.'
+        : billing?.configured
         ? 'Upgrade securely with Stripe. Cancel anytime from Manage billing.'
         : 'Payments are not enabled yet — no checkout, no card required.'}</p></div>
         <span className="workflow-badge"><ShieldCheck size={12}/> PHASE 3</span></div>
@@ -255,17 +295,17 @@ export default function AccountView({ user, usage, onAuthChange }: {
           ['business', 'Business', '20 websites · 500 crawls/month']] as const).map(([id, plan, detail]) =>
           <div key={id} style={{ border: '1px solid #edf0f7', borderRadius: 12, padding: 14 }}>
             <b>{plan}</b><span style={{ float: 'right', fontSize: 9, fontWeight: 700, color: '#7973d5' }}>
-              {user?.plan === id ? 'YOUR PLAN' : id === 'free' ? 'AVAILABLE' : billing?.configured ? 'UPGRADE' : 'COMING SOON'}</span>
+              {user?.plan === id ? 'YOUR PLAN' : id === 'free' ? 'AVAILABLE' : (billing?.paddleConfigured || billing?.configured) ? 'UPGRADE' : 'COMING SOON'}</span>
             <p style={{ fontSize: 12, color: '#65738d' }}>{detail}</p>
-            {id !== 'free' && billing?.configured && user && user.plan !== id &&
-              <button onClick={() => billingAction('checkout', id)} disabled={busy === 'billing' + id}
+            {id !== 'free' && (billing?.paddleConfigured || billing?.configured) && user && user.plan !== id &&
+              <button onClick={() => billing.provider === 'paddle' ? paddleCheckout(id) : billingAction('checkout', id)} disabled={busy === 'billing' + id}
                 style={{ border: 0, borderRadius: 8, background: 'linear-gradient(110deg,#2869f5,#7953e8)', color: '#fff', fontWeight: 650, padding: '8px 12px', cursor: 'pointer', fontSize: 12 }}>
-                {busy === 'billing' + id ? 'Opening Stripe…' : `Upgrade to ${plan}`}</button>}
-            {id !== 'free' && billing?.configured && !user &&
+                {busy === 'billing' + id ? 'Opening checkout…' : `Upgrade to ${plan}`}</button>}
+            {id !== 'free' && (billing?.paddleConfigured || billing?.configured) && !user &&
               <p style={{ fontSize: 12, color: '#929bb1' }}>Sign in to upgrade.</p>}
           </div>)}
       </div>
-      {billing?.configured && user && billing.hasBillingCustomer &&
+      {user && (billing?.hasPaddleCustomer || (billing?.configured && billing.hasBillingCustomer)) &&
         <button onClick={() => billingAction('portal')} disabled={busy === 'billingportal'}
           style={{ marginTop: 12, border: '1px solid #e8ebf4', background: 'white', borderRadius: 8, padding: '8px 12px', cursor: 'pointer', fontSize: 12 }}>
           {busy === 'billingportal' ? 'Opening…' : 'Manage billing'}</button>}

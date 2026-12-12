@@ -245,7 +245,7 @@ Real customer accounts on top of the existing crawl/repair engine:
   scores; `GET /api/reports` returns only the caller's own history and the
   Account view lists it. Anonymous API crawls still work and save nothing.
 
-### SaaS Phase 3 (email verification, password reset, Stripe billing)
+### SaaS Phase 3 (email verification, password reset, Paddle/Stripe billing)
 
 All Phase 3 features are **env-gated and honest**: until the admin adds the
 environment variables below in Cloudflare Pages (Settings → Environment
@@ -263,6 +263,12 @@ keep working (existing users are never blocked by pending verification).
 | `STRIPE_WEBHOOK_SECRET` | Signing secret (`whsec_…`) of the webhook below |
 | `STRIPE_PRICE_PRO` | Stripe Price ID (`price_…`) for the Pro subscription |
 | `STRIPE_PRICE_BUSINESS` | Stripe Price ID (`price_…`) for the Business subscription |
+| `PADDLE_CLIENT_TOKEN` | Paddle client-side token (public; Developer tools → Authentication) |
+| `PADDLE_API_KEY` | Paddle API key (server-only; used for the customer portal) |
+| `PADDLE_WEBHOOK_SECRET` | Secret of the Paddle notification destination below |
+| `PADDLE_PRICE_PRO` | Paddle Price ID (`pri_…`) for the Pro subscription |
+| `PADDLE_PRICE_BUSINESS` | Paddle Price ID (`pri_…`) for the Business subscription |
+| `PADDLE_ENV` | `sandbox` while testing, `live` for real payments (default `live`) |
 
 **Stripe webhook to register** (Stripe Dashboard → Developers → Webhooks →
 Add endpoint): URL `https://zaintok.pages.dev/api/stripe/webhook`, events
@@ -271,6 +277,60 @@ Add endpoint): URL `https://zaintok.pages.dev/api/stripe/webhook`, events
 `STRIPE_WEBHOOK_SECRET`. Create the Pro/Business products with recurring
 prices first and copy their Price IDs. Also enable the Stripe Billing
 customer portal (Settings → Billing → Customer portal) for "Manage billing".
+
+**Paddle Billing (primary provider for Oman/Pakistan seller).** Stripe direct
+accounts are not available to a business/bank in Oman or Pakistan, so Paddle
+is the preferred provider whenever it is configured; Stripe remains as a
+fallback. Paddle is the **merchant of record**: it runs checkout, collects
+and remits sales tax/VAT, and pays out to the seller (5% + 50¢ per
+transaction, monthly payouts with a $100 minimum, to a bank account or
+Payoneer). Oman/Pakistan are not on Paddle's unsupported-countries list, but
+the seller account still goes through Paddle's review/verification, and the
+website/domain must be approved in Paddle (Checkout → Website approval)
+before live checkout works on `zaintok.pages.dev` (a custom domain is
+recommended for approval and for email sending).
+
+Setup, in order:
+
+1. **Sandbox first.** Create a Paddle sandbox account
+   (sandbox-vendors.paddle.com), then a live account when ready. Sandbox and
+   live have separate products, prices, tokens, API keys and notification
+   destinations — do the whole flow in sandbox with `PADDLE_ENV=sandbox`
+   before switching to live.
+2. **Products/prices:** Catalog → Products → create "Zaintok Pro" and
+   "Zaintok Business", each with a recurring monthly price. Copy the price
+   IDs (`pri_…`) into `PADDLE_PRICE_PRO` / `PADDLE_PRICE_BUSINESS`. Decide the
+   monthly prices before creating them.
+3. **Client-side token:** Developer tools → Authentication → create a
+   client-side token → `PADDLE_CLIENT_TOKEN`. This token is public by design
+   (Paddle.js runs in the browser); the plan is only changed by the signed
+   webhook, never by the browser.
+4. **API key:** Developer tools → Authentication → create an API key →
+   `PADDLE_API_KEY` (server-only, never exposed; used for "Manage billing"
+   customer-portal sessions).
+5. **Notification destination (webhook):** Developer tools → Notifications →
+   New destination → URL `https://zaintok.pages.dev/api/paddle/webhook`,
+   events: `subscription.created`, `subscription.activated`,
+   `subscription.updated`, `subscription.canceled`, `subscription.paused`,
+   `subscription.past_due`, `transaction.completed`. Copy its secret into
+   `PADDLE_WEBHOOK_SECRET`. Checkout is only offered when the client token,
+   both price IDs **and** this secret are set, so a payment can always
+   upgrade the plan.
+6. **Payouts:** complete seller verification and add payout details (bank or
+   Payoneer) in Paddle before expecting money; payouts are monthly above the
+   $100 minimum.
+7. Set `PADDLE_ENV=live` with the live account's token/key/prices/secret
+   only after a full sandbox test (upgrade → plan changes, cancel → plan
+   drops to Free, Manage billing opens the portal).
+
+Checkout is the Paddle.js overlay (`cdn.paddle.com/paddle/v2/paddle.js`)
+opened from the Plans section for signed-in users with
+`customData: { userId }`, the account email, and success return to
+`https://zaintok.pages.dev/?billing=success`. The webhook verifies the
+`Paddle-Signature` HMAC over the raw body (5-minute tolerance): active/
+trialing subscriptions and completed transactions set the plan by price ID,
+canceled/paused/past-due downgrade to Free. A cancel scheduled for period
+end keeps the plan until Paddle sends the final `subscription.canceled`.
 
 - **Email verification**: signup creates a single-use token (SHA-256 hashed
   in KV, 24h expiry) and emails `/?verify_token=…` via Resend when
@@ -290,12 +350,14 @@ customer portal (Settings → Billing → Customer portal) for "Manage billing".
   verifies the Stripe HMAC signature over the raw body (5-minute tolerance)
   and sets the user's plan in KV on checkout completion, subscription
   update (by price ID) and downgrades to Free on subscription deletion.
-  `GET /api/billing` exposes only booleans (`configured`, `emailConfigured`)
-  so the Plans UI never shows a fake checkout. Secrets never reach the
-  browser.
+  `GET /api/billing` exposes booleans (`configured`, `paddleConfigured`,
+  `emailConfigured`), the preferred `provider` (Paddle > Stripe) and, when
+  Paddle is configured, its public checkout config (client-side token, price
+  IDs, environment) so the Plans UI never shows a fake checkout. API keys
+  and webhook secrets never reach the browser.
 
 Honest remaining work before charging money: add the env vars above and test
-with Stripe test mode + a real Resend domain, D1 migration for
+with Paddle sandbox (then live seller review/domain approval) + a real Resend domain, D1 migration for
 users/websites/usage/history (KV is eventually consistent, so counters,
 rate limits and history caps are best-effort), stronger rate limiting
 (Cloudflare WAF/Turnstile) and auth/rate limits on the public

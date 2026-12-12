@@ -15,13 +15,18 @@ export interface SaasEnv {
   RESEND_API_KEY?: string; EMAIL_FROM?: string;
   STRIPE_SECRET_KEY?: string; STRIPE_WEBHOOK_SECRET?: string;
   STRIPE_PRICE_PRO?: string; STRIPE_PRICE_BUSINESS?: string;
+  // Paddle Billing (primary for Oman/Pakistan seller; merchant of record):
+  PADDLE_CLIENT_TOKEN?: string; PADDLE_API_KEY?: string;
+  PADDLE_WEBHOOK_SECRET?: string;
+  PADDLE_PRICE_PRO?: string; PADDLE_PRICE_BUSINESS?: string;
+  PADDLE_ENV?: string; // "sandbox" | "live" (default live)
   PUBLIC_APP_URL?: string;
 }
 
 export type PlanId = "free" | "pro" | "business";
 export const PLANS: Record<PlanId, { label: string; websites: number; crawlsPerMonth: number; maxPagesPerCrawl: number }> = {
   free: { label: "Free", websites: 1, crawlsPerMonth: 10, maxPagesPerCrawl: 50 },
-  // Paid limits; checkout only works when Stripe env vars are configured.
+  // Paid limits; checkout only works when Paddle (preferred) or Stripe env vars are configured.
   pro: { label: "Pro", websites: 5, crawlsPerMonth: 100, maxPagesPerCrawl: 50 },
   business: { label: "Business", websites: 20, crawlsPerMonth: 500, maxPagesPerCrawl: 50 },
 };
@@ -34,6 +39,8 @@ export interface UserRecord {
   sessionVersion?: number;
   stripeCustomerId?: string;
   stripeSubscriptionId?: string;
+  paddleCustomerId?: string;
+  paddleSubscriptionId?: string;
 }
 export interface WebsiteRecord {
   id: string; userId: string; url: string; name: string; createdAt: string;
