@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import AccountView from './AccountView'
+import LandingPage from './LandingPage'
 import { unzipSync, zipSync } from 'fflate'
 import { MAX_ZIP_BYTES, repairSiteEntries } from '../functions/_lib/zip-repair'
 import {
@@ -502,8 +503,15 @@ export default function App() {
   const [repairHistoryLoaded, setRepairHistoryLoaded] = useState(false)
   const [accountUser, setAccountUser] = useState<any>(null)
   const [accountUsage, setAccountUsage] = useState<any>(null)
+  const [authChecked, setAuthChecked] = useState(false)
+  const [showApp, setShowApp] = useState(() => {
+    try {
+      const params = new URLSearchParams(window.location.search)
+      return params.has('verify_token') || params.has('reset_token') || params.has('billing') || params.has('app')
+    } catch { return false }
+  })
   useEffect(() => {
-    fetch('/api/auth').then(async r => { if (r.ok) { const d = await r.json(); setAccountUser(d.user); setAccountUsage(d.usage) } }).catch(() => {})
+    fetch('/api/auth').then(async r => { if (r.ok) { const d = await r.json(); setAccountUser(d.user); setAccountUsage(d.usage) } }).catch(() => {}).finally(() => setAuthChecked(true))
   }, [])
   async function repairRequest(payload:any) {
     if (!repairAdminKey.trim()) throw new Error('Enter the private INTEGRATION_ADMIN_KEY first.')
@@ -665,6 +673,10 @@ export default function App() {
       setScanning(false)
     }
   }
+  if (!authChecked && !showApp) return <div className="landing-splash">Loading Zaintok…</div>
+  if (!accountUser && !showApp) return <LandingPage
+    onGetStarted={() => { setActive('Account'); setShowApp(true) }}
+    onSignIn={() => { setActive('Account'); setShowApp(true) }} />
   return <div className="app-shell">
     <aside className={`sidebar ${menuOpen ? 'open' : ''}`}>
       <div className="brand"><div className="brand-mark">Z</div><span>zaintok</span><button className="close-menu" onClick={() => setMenuOpen(false)}><X size={18}/></button></div>

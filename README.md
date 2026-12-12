@@ -363,3 +363,7 @@ rate limits and history caps are best-effort), stronger rate limiting
 (Cloudflare WAF/Turnstile) and auth/rate limits on the public
 crawl/repaired-html endpoints, monitoring/notifications, and adapters beyond
 WordPress (Shopify/Wix/GitHub deploy).
+
+## Public landing page
+
+Logged-out visitors at `/` see the public landing page (`src/LandingPage.tsx`): hero with a free website score check (anonymous `POST /api/crawl`, max 10 pages, scores + top issues), features, how-it-works, pricing (Free $0 / Pro $9 / Business $29) and FAQ. Signed-in users go straight to the dashboard; `?app`, `?verify_token=`, `?reset_token=` and `?billing=` open the app/account view directly. Landing CTAs open the Account signup view. Paddle checkout activates from the Account plans section once the Paddle env vars are configured; until then pricing is shown honestly with no checkout.
