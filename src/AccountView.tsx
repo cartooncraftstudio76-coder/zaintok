@@ -14,7 +14,7 @@ async function api(path: string, body?: unknown) {
 export default function AccountView({ user, usage, onAuthChange }: {
   user: any; usage: any; onAuthChange: (user: any, usage: any) => void
 }) {
-  const [mode, setMode] = useState<'login' | 'signup'>('signup')
+  const [mode, setMode] = useState<'login' | 'signup' | 'forgot'>('signup')
   const [name, setName] = useState('')
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
@@ -23,6 +23,9 @@ export default function AccountView({ user, usage, onAuthChange }: {
   const [websites, setWebsites] = useState<any[]>([])
   const [siteUrl, setSiteUrl] = useState('')
   const [reports, setReports] = useState<any[]>([])
+  const [billing, setBilling] = useState<any>(null)
+  const [resetToken, setResetToken] = useState('')
+  const [newPassword, setNewPassword] = useState('')
 
   async function loadWebsites() {
     try {
@@ -42,22 +45,76 @@ export default function AccountView({ user, usage, onAuthChange }: {
     if (!user) { setReports([]); return }
     api('/api/reports').then((d) => setReports(d.reports || [])).catch(() => setReports([]))
   }, [user?.id])
+  useEffect(() => { api('/api/billing').then(setBilling).catch(() => setBilling(null)) }, [user?.id, user?.plan])
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search)
+    const verifyToken = params.get('verify_token')
+    const reset = params.get('reset_token')
+    const billingParam = params.get('billing')
+    if (billingParam === 'success') setNotice('Payment received. Your plan updates within a few seconds — refresh if it still shows the old plan.')
+    if (billingParam === 'cancelled') setNotice('Checkout cancelled. No payment was taken.')
+    if (reset) setResetToken(reset)
+    if (verifyToken) {
+      api('/api/auth', { action: 'verify-email', token: verifyToken })
+        .then((d) => { setNotice(d.message || 'Email verified.'); if (d.user) onAuthChange(d.user, usage) })
+        .catch((e) => setNotice(e instanceof Error ? e.message : 'Verification failed.'))
+    }
+    if (verifyToken || reset || billingParam) window.history.replaceState({}, '', window.location.pathname)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
 
   async function submitAuth() {
     setBusy('auth'); setNotice('')
     try {
+      if (mode === 'forgot') {
+        const data = await api('/api/auth', { action: 'forgot-password', email })
+        setNotice(data.emailConfigured === false
+          ? 'Email sending is not configured by the admin yet, so password reset emails cannot be sent right now.'
+          : data.message)
+        return
+      }
       const data = await api('/api/auth', mode === 'signup'
         ? { action: 'signup', name, email, password }
         : { action: 'login', email, password })
       setPassword('')
       onAuthChange(data.user, data.usage)
-      setNotice(mode === 'signup' ? 'Account created. Add your website below.' : 'Signed in.')
+      setNotice(mode === 'signup'
+        ? data.verificationEmailSent
+          ? 'Account created. We sent a verification email — you can use your account right away. Add your website below.'
+          : 'Account created. Email sending is not configured by the admin yet, so verification is pending — your account still works. Add your website below.'
+        : 'Signed in.')
     } catch (error) { setNotice(error instanceof Error ? error.message : 'Sign-in failed.') }
     finally { setBusy('') }
   }
   async function logout() {
     try { await api('/api/auth', { action: 'logout' }) } catch { /* cookie cleared server-side when reachable */ }
     onAuthChange(null, null); setWebsites([]); setNotice('Signed out.')
+  }
+  async function resendVerification() {
+    setBusy('resend'); setNotice('')
+    try {
+      const data = await api('/api/auth', { action: 'resend-verification' })
+      setNotice(data.message || 'Done.')
+    } catch (error) { setNotice(error instanceof Error ? error.message : 'Could not resend verification email.') }
+    finally { setBusy('') }
+  }
+  async function submitReset() {
+    setBusy('reset'); setNotice('')
+    try {
+      const data = await api('/api/auth', { action: 'reset-password', token: resetToken, password: newPassword })
+      setResetToken(''); setNewPassword(''); setMode('login')
+      onAuthChange(null, null)
+      setNotice(data.message || 'Password reset. Please sign in.')
+    } catch (error) { setNotice(error instanceof Error ? error.message : 'Password reset failed.') }
+    finally { setBusy('') }
+  }
+  async function billingAction(action: string, plan?: string) {
+    setBusy('billing' + (plan || action)); setNotice('')
+    try {
+      const data = await api('/api/billing', { action, plan })
+      if (data.url) window.location.href = data.url
+    } catch (error) { setNotice(error instanceof Error ? error.message : 'Billing is unavailable.') }
+    finally { setBusy('') }
   }
   async function addWebsite() {
     setBusy('add'); setNotice('')
@@ -87,29 +144,53 @@ export default function AccountView({ user, usage, onAuthChange }: {
     <p className="subhead">Sign in, add your website, verify ownership, then crawl and repair with your approval. Repairs are never applied without your approval of the exact preview.</p>
     {notice && <div className="notice" style={{ color: '#4c3fd6', marginTop: 12 }}>{notice}</div>}
 
+    {resetToken && <section className="panel" style={{ marginTop: 18, padding: 18, maxWidth: 520 }}>
+      <div className="panel-heading"><div><h3>Set a new password</h3>
+        <p>Choose a new password (at least 10 characters). This signs you out everywhere.</p></div>
+        <span className="workflow-badge"><LockKeyhole size={12}/> RESET</span></div>
+      <div style={{ display: 'grid', gap: 10, marginTop: 14 }}>
+        <input value={newPassword} onChange={e => setNewPassword(e.target.value)} placeholder="New password (min. 10 characters)" type="password"
+          autoComplete="new-password" onKeyDown={e => e.key === 'Enter' && submitReset()} />
+        <button onClick={submitReset} disabled={busy === 'reset'} style={{ border: 0, borderRadius: 8, background: 'linear-gradient(110deg,#2869f5,#7953e8)', color: '#fff', fontWeight: 650, padding: '10px 14px', cursor: 'pointer' }}>
+          {busy === 'reset' ? 'Working…' : 'Reset password'}
+        </button>
+      </div>
+    </section>}
+
     {!user ? <section className="panel" style={{ marginTop: 18, padding: 18, maxWidth: 520 }}>
-      <div className="panel-heading"><div><h3>{mode === 'signup' ? 'Create your free account' : 'Sign in'}</h3>
-        <p>Free plan: 1 website, 10 crawls per month. Password must be at least 10 characters.</p></div>
+      <div className="panel-heading"><div><h3>{mode === 'signup' ? 'Create your free account' : mode === 'forgot' ? 'Forgot your password?' : 'Sign in'}</h3>
+        <p>{mode === 'forgot' ? 'Enter your account email and we will send a reset link if an account exists.' : 'Free plan: 1 website, 10 crawls per month. Password must be at least 10 characters.'}</p></div>
         <span className="workflow-badge"><LockKeyhole size={12}/> SECURE</span></div>
       <div style={{ display: 'grid', gap: 10, marginTop: 14 }}>
         {mode === 'signup' && <input value={name} onChange={e => setName(e.target.value)} placeholder="Your name" autoComplete="name" />}
         <input value={email} onChange={e => setEmail(e.target.value)} placeholder="Email address" type="email" autoComplete="email" />
-        <input value={password} onChange={e => setPassword(e.target.value)} placeholder="Password (min. 10 characters)" type="password"
+        {mode !== 'forgot' && <input value={password} onChange={e => setPassword(e.target.value)} placeholder="Password (min. 10 characters)" type="password"
           autoComplete={mode === 'signup' ? 'new-password' : 'current-password'}
-          onKeyDown={e => e.key === 'Enter' && submitAuth()} />
+          onKeyDown={e => e.key === 'Enter' && submitAuth()} />}
         <button onClick={submitAuth} disabled={busy === 'auth'} style={{ border: 0, borderRadius: 8, background: 'linear-gradient(110deg,#2869f5,#7953e8)', color: '#fff', fontWeight: 650, padding: '10px 14px', cursor: 'pointer' }}>
-          {busy === 'auth' ? 'Working…' : mode === 'signup' ? 'Create free account' : 'Sign in'}
+          {busy === 'auth' ? 'Working…' : mode === 'signup' ? 'Create free account' : mode === 'forgot' ? 'Send reset link' : 'Sign in'}
         </button>
         <button onClick={() => setMode(mode === 'signup' ? 'login' : 'signup')} style={{ border: 0, background: 'none', color: '#4c3fd6', cursor: 'pointer', fontSize: 12 }}>
           {mode === 'signup' ? 'Already have an account? Sign in' : 'New to Zaintok? Create a free account'}
         </button>
-        <small style={{ color: '#929bb1' }}>Email verification and password reset are coming in the next phase — keep your password safe.</small>
+        {mode === 'login' && <button onClick={() => setMode('forgot')} style={{ border: 0, background: 'none', color: '#4c3fd6', cursor: 'pointer', fontSize: 12 }}>
+          Forgot password?
+        </button>}
+        <small style={{ color: '#929bb1' }}>{billing?.emailConfigured
+          ? 'We email a verification link when you sign up. Your account works while verification is pending.'
+          : 'Email sending is not configured by the admin yet, so verification and reset emails cannot be sent right now. Accounts still work.'}</small>
       </div>
     </section> : <>
       <section className="panel" style={{ marginTop: 18, padding: 18 }}>
         <div className="panel-heading"><div><h3>{user.name}</h3><p>{user.email} · {String(user.plan).toUpperCase()} plan</p></div>
           <button onClick={logout} style={{ border: '1px solid #e8ebf4', background: 'white', borderRadius: 8, padding: '8px 12px', cursor: 'pointer' }}>Sign out</button></div>
         {usage && <p style={{ fontSize: 12, color: '#65738d' }}>Crawls this month ({usage.month}): <b>{usage.crawls} / {usage.limits.crawlsPerMonth}</b> · Websites included: <b>{usage.limits.websites}</b> · Pages per crawl: <b>{usage.limits.maxPagesPerCrawl}</b></p>}
+        <p style={{ fontSize: 12, color: user.emailVerified ? '#1d9d74' : '#c47b12', display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+          {user.emailVerified ? <><CheckCircle2 size={13}/> Email verified</> : <>Email not verified yet{billing && !billing.emailConfigured ? ' — email sending is not configured by the admin yet, your account still works' : ''}</>}
+          {!user.emailVerified && billing?.emailConfigured && <button onClick={resendVerification} disabled={busy === 'resend'}
+            style={{ border: '1px solid #e8ebf4', background: 'white', borderRadius: 8, padding: '5px 10px', cursor: 'pointer', fontSize: 12 }}>
+            {busy === 'resend' ? 'Sending…' : 'Resend verification email'}</button>}
+        </p>
       </section>
 
       <section className="panel" style={{ marginTop: 14, padding: 18 }}>
@@ -164,16 +245,30 @@ export default function AccountView({ user, usage, onAuthChange }: {
     </>}
 
     <section className="panel" style={{ marginTop: 14, padding: 18 }}>
-      <div className="panel-heading"><div><h3>Plans</h3><p>Payments are not enabled yet — no checkout, no card required.</p></div><span className="workflow-badge"><ShieldCheck size={12}/> PHASE 2</span></div>
+      <div className="panel-heading"><div><h3>Plans</h3><p>{billing?.configured
+        ? 'Upgrade securely with Stripe. Cancel anytime from Manage billing.'
+        : 'Payments are not enabled yet — no checkout, no card required.'}</p></div>
+        <span className="workflow-badge"><ShieldCheck size={12}/> PHASE 3</span></div>
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(200px,1fr))', gap: 12, marginTop: 14 }}>
-        {[['Free', '1 website · 10 crawls/month · 50 pages per crawl', user?.plan === 'free' ? 'YOUR PLAN' : 'AVAILABLE'],
-          ['Pro', '5 websites · 100 crawls/month', 'COMING SOON'],
-          ['Business', '20 websites · 500 crawls/month', 'COMING SOON']].map(([plan, detail, badge]) =>
-          <div key={plan} style={{ border: '1px solid #edf0f7', borderRadius: 12, padding: 14 }}>
-            <b>{plan}</b><span style={{ float: 'right', fontSize: 9, fontWeight: 700, color: '#7973d5' }}>{badge}</span>
+        {([['free', 'Free', '1 website · 10 crawls/month · 50 pages per crawl'],
+          ['pro', 'Pro', '5 websites · 100 crawls/month'],
+          ['business', 'Business', '20 websites · 500 crawls/month']] as const).map(([id, plan, detail]) =>
+          <div key={id} style={{ border: '1px solid #edf0f7', borderRadius: 12, padding: 14 }}>
+            <b>{plan}</b><span style={{ float: 'right', fontSize: 9, fontWeight: 700, color: '#7973d5' }}>
+              {user?.plan === id ? 'YOUR PLAN' : id === 'free' ? 'AVAILABLE' : billing?.configured ? 'UPGRADE' : 'COMING SOON'}</span>
             <p style={{ fontSize: 12, color: '#65738d' }}>{detail}</p>
+            {id !== 'free' && billing?.configured && user && user.plan !== id &&
+              <button onClick={() => billingAction('checkout', id)} disabled={busy === 'billing' + id}
+                style={{ border: 0, borderRadius: 8, background: 'linear-gradient(110deg,#2869f5,#7953e8)', color: '#fff', fontWeight: 650, padding: '8px 12px', cursor: 'pointer', fontSize: 12 }}>
+                {busy === 'billing' + id ? 'Opening Stripe…' : `Upgrade to ${plan}`}</button>}
+            {id !== 'free' && billing?.configured && !user &&
+              <p style={{ fontSize: 12, color: '#929bb1' }}>Sign in to upgrade.</p>}
           </div>)}
       </div>
+      {billing?.configured && user && billing.hasBillingCustomer &&
+        <button onClick={() => billingAction('portal')} disabled={busy === 'billingportal'}
+          style={{ marginTop: 12, border: '1px solid #e8ebf4', background: 'white', borderRadius: 8, padding: '8px 12px', cursor: 'pointer', fontSize: 12 }}>
+          {busy === 'billingportal' ? 'Opening…' : 'Manage billing'}</button>}
     </section>
   </div>
 }

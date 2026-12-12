@@ -1,6 +1,7 @@
 import {
-  clearSessionCookie, createSession, getSessionUser, getUsage, getUserByEmail, hashPassword,
-  json, normalizeEmail, publicUser, randomHex, rateLimit, requireKv, sameOrigin,
+  clearSessionCookie, consumeAuthToken, createSession, emailConfigured, getSessionUser, getUsage,
+  getUserByEmail, getUserById, hashPassword, issuePasswordResetEmail, issueVerificationEmail,
+  json, normalizeEmail, publicUser, randomHex, rateLimit, requireKv, sameOrigin, saveUser,
   sessionCookie, sessionTokenFromRequest, sha256Hex, verifyPassword, type SaasEnv, type UserRecord,
 } from "../_lib/auth";
 
@@ -11,7 +12,7 @@ export const onRequestGet = async ({ request, env }: Ctx) => {
     const user = await getSessionUser(request, env);
     if (!user) return json({ ok: false, error: "Not signed in." }, 401);
     const usage = await getUsage(requireKv(env), user);
-    return json({ ok: true, user: publicUser(user), usage });
+    return json({ ok: true, user: publicUser(user), usage, emailConfigured: emailConfigured(env) });
   } catch {
     return json({ ok: false, error: "Account service is unavailable." }, 503);
   }
@@ -43,11 +44,18 @@ export const onRequestPost = async ({ request, env }: Ctx) => {
       const user: UserRecord = {
         id: randomHex(16), name, email, plan: "free",
         createdAt: new Date().toISOString(), password: await hashPassword(body.password),
+        emailVerifiedAt: null, sessionVersion: 0,
       };
-      await kv.put(`user:${user.id}`, JSON.stringify(user));
+      await saveUser(kv, user);
       await kv.put(`user-email:${await sha256Hex(email)}`, user.id);
-      const token = await createSession(kv, user.id);
-      return json({ ok: true, user: publicUser(user), usage: await getUsage(kv, user) }, 201, { "Set-Cookie": sessionCookie(token) });
+      // Verification never blocks the account; if email sending is not
+      // configured by the admin, the UI says so plainly.
+      const mail = await issueVerificationEmail(kv, env, user);
+      const token = await createSession(kv, user.id, user.sessionVersion);
+      return json({
+        ok: true, user: publicUser(user), usage: await getUsage(kv, user),
+        emailConfigured: mail.configured, verificationEmailSent: mail.sent,
+      }, 201, { "Set-Cookie": sessionCookie(token) });
     }
 
     if (action === "login") {
@@ -62,8 +70,65 @@ export const onRequestPost = async ({ request, env }: Ctx) => {
       if (!user || typeof body.password !== "string" || !(await verifyPassword(body.password, user.password))) {
         return json({ ok: false, error: "Email or password is incorrect." }, 401);
       }
-      const token = await createSession(kv, user.id);
-      return json({ ok: true, user: publicUser(user), usage: await getUsage(kv, user) }, 200, { "Set-Cookie": sessionCookie(token) });
+      const token = await createSession(kv, user.id, user.sessionVersion || 0);
+      return json({ ok: true, user: publicUser(user), usage: await getUsage(kv, user), emailConfigured: emailConfigured(env) }, 200, { "Set-Cookie": sessionCookie(token) });
+    }
+
+    if (action === "verify-email") {
+      const userId = await consumeAuthToken(kv, "verify-email", body.token);
+      const user = userId ? await getUserById(kv, userId) : null;
+      if (!user) return json({ ok: false, error: "This verification link is invalid or has expired. Sign in and request a new one." }, 400);
+      if (!user.emailVerifiedAt) {
+        user.emailVerifiedAt = new Date().toISOString();
+        await saveUser(kv, user);
+      }
+      return json({ ok: true, message: "Email verified. Thank you.", user: publicUser(user) });
+    }
+
+    if (action === "resend-verification") {
+      const user = await getSessionUser(request, env);
+      if (!user) return json({ ok: false, error: "Please sign in first." }, 401);
+      if (user.emailVerifiedAt) return json({ ok: true, message: "Your email is already verified.", emailConfigured: emailConfigured(env) });
+      if (!(await rateLimit(kv, "resend-verification", user.id, 5))) {
+        return json({ ok: false, error: "Too many verification emails requested. Please wait 15 minutes." }, 429);
+      }
+      const mail = await issueVerificationEmail(kv, env, user);
+      return json({
+        ok: true, emailConfigured: mail.configured, verificationEmailSent: mail.sent,
+        message: mail.sent
+          ? "Verification email sent. Check your inbox."
+          : "Email sending is not configured by the admin yet, so no verification email could be sent. Your account still works.",
+      });
+    }
+
+    if (action === "forgot-password") {
+      // Always the same generic response: never reveals whether an account exists.
+      const generic = {
+        ok: true, emailConfigured: emailConfigured(env),
+        message: "If an account exists for that email, a password reset link has been sent.",
+      };
+      let email: string;
+      try { email = normalizeEmail(body.email); } catch { return json(generic); }
+      if (!(await rateLimit(kv, "forgot-password", await sha256Hex(email), 5))) return json(generic);
+      const user = await getUserByEmail(kv, email);
+      if (user) await issuePasswordResetEmail(kv, env, user);
+      return json(generic);
+    }
+
+    if (action === "reset-password") {
+      if (typeof body.password !== "string" || body.password.length < 10) {
+        return json({ ok: false, error: "Password must be at least 10 characters." }, 400);
+      }
+      const userId = await consumeAuthToken(kv, "reset-password", body.token);
+      const user = userId ? await getUserById(kv, userId) : null;
+      if (!user) return json({ ok: false, error: "This reset link is invalid or has expired. Request a new one." }, 400);
+      user.password = await hashPassword(body.password);
+      user.sessionVersion = (user.sessionVersion || 0) + 1; // sign out everywhere
+      if (!user.emailVerifiedAt) user.emailVerifiedAt = new Date().toISOString();
+      await saveUser(kv, user);
+      return json(
+        { ok: true, message: "Password reset. Please sign in with your new password." },
+        200, { "Set-Cookie": clearSessionCookie() });
     }
 
     if (action === "logout") {

@@ -9,12 +9,19 @@ export interface SaasKV {
   delete(key: string): Promise<void>;
   list(options: { prefix: string }): Promise<{ keys: { name: string }[] }>;
 }
-export interface SaasEnv { WP_REPAIR_QUEUE?: SaasKV }
+export interface SaasEnv {
+  WP_REPAIR_QUEUE?: SaasKV;
+  // Phase 3 (all optional; features stay honestly disabled until set):
+  RESEND_API_KEY?: string; EMAIL_FROM?: string;
+  STRIPE_SECRET_KEY?: string; STRIPE_WEBHOOK_SECRET?: string;
+  STRIPE_PRICE_PRO?: string; STRIPE_PRICE_BUSINESS?: string;
+  PUBLIC_APP_URL?: string;
+}
 
 export type PlanId = "free" | "pro" | "business";
 export const PLANS: Record<PlanId, { label: string; websites: number; crawlsPerMonth: number; maxPagesPerCrawl: number }> = {
   free: { label: "Free", websites: 1, crawlsPerMonth: 10, maxPagesPerCrawl: 50 },
-  // Placeholder limits only — payments are not enabled yet.
+  // Paid limits; checkout only works when Stripe env vars are configured.
   pro: { label: "Pro", websites: 5, crawlsPerMonth: 100, maxPagesPerCrawl: 50 },
   business: { label: "Business", websites: 20, crawlsPerMonth: 500, maxPagesPerCrawl: 50 },
 };
@@ -22,6 +29,11 @@ export const PLANS: Record<PlanId, { label: string; websites: number; crawlsPerM
 export interface UserRecord {
   id: string; name: string; email: string; plan: PlanId; createdAt: string;
   password: { algo: "PBKDF2-SHA256"; iterations: number; salt: string; hash: string };
+  // Phase 3 optional fields; absent on pre-Phase-3 records (never blocks them).
+  emailVerifiedAt?: string | null;
+  sessionVersion?: number;
+  stripeCustomerId?: string;
+  stripeSubscriptionId?: string;
 }
 export interface WebsiteRecord {
   id: string; userId: string; url: string; name: string; createdAt: string;
@@ -107,13 +119,33 @@ export async function getUserByEmail(kv: SaasKV, email: string): Promise<UserRec
   return raw ? (JSON.parse(raw) as UserRecord) : null;
 }
 export function publicUser(user: UserRecord) {
-  return { id: user.id, name: user.name, email: user.email, plan: user.plan, createdAt: user.createdAt };
+  return {
+    id: user.id, name: user.name, email: user.email, plan: user.plan, createdAt: user.createdAt,
+    emailVerified: Boolean(user.emailVerifiedAt), emailVerifiedAt: user.emailVerifiedAt || null,
+  };
+}
+export async function saveUser(kv: SaasKV, user: UserRecord): Promise<void> {
+  await kv.put(`user:${user.id}`, JSON.stringify(user));
+}
+export async function getUserById(kv: SaasKV, id: string): Promise<UserRecord | null> {
+  const raw = await kv.get(`user:${id}`);
+  return raw ? (JSON.parse(raw) as UserRecord) : null;
+}
+export function publicAppUrl(env: SaasEnv): string {
+  const configured = typeof env.PUBLIC_APP_URL === "string" ? env.PUBLIC_APP_URL.trim() : "";
+  if (configured) {
+    try {
+      const url = new URL(configured);
+      if (url.protocol === "https:") return url.origin;
+    } catch { /* fall through to production default */ }
+  }
+  return "https://zaintok.pages.dev";
 }
 
-export async function createSession(kv: SaasKV, userId: string): Promise<string> {
+export async function createSession(kv: SaasKV, userId: string, sessionVersion = 0): Promise<string> {
   const token = randomHex(32);
   const expiresAt = new Date(Date.now() + SESSION_TTL_SECONDS * 1000).toISOString();
-  await kv.put(`session:${await sha256Hex(token)}`, JSON.stringify({ userId, expiresAt }), { expirationTtl: SESSION_TTL_SECONDS });
+  await kv.put(`session:${await sha256Hex(token)}`, JSON.stringify({ userId, expiresAt, sessionVersion }), { expirationTtl: SESSION_TTL_SECONDS });
   return token;
 }
 export function sessionCookie(token: string): string {
@@ -135,10 +167,69 @@ export async function getSessionUser(request: Request, env: SaasEnv): Promise<Us
   if (!token || !env.WP_REPAIR_QUEUE) return null;
   const raw = await env.WP_REPAIR_QUEUE.get(`session:${await sha256Hex(token)}`);
   if (!raw) return null;
-  const session = JSON.parse(raw) as { userId: string; expiresAt: string };
+  const session = JSON.parse(raw) as { userId: string; expiresAt: string; sessionVersion?: number };
   if (new Date(session.expiresAt).getTime() <= Date.now()) return null;
   const userRaw = await env.WP_REPAIR_QUEUE.get(`user:${session.userId}`);
-  return userRaw ? (JSON.parse(userRaw) as UserRecord) : null;
+  if (!userRaw) return null;
+  const user = JSON.parse(userRaw) as UserRecord;
+  // Password reset bumps sessionVersion, invalidating every older session.
+  // Legacy sessions/users without a version count as 0, so they keep working.
+  if ((session.sessionVersion || 0) !== (user.sessionVersion || 0)) return null;
+  return user;
+}
+
+// ---- Email verification / password reset tokens (Phase 3) ----
+// Raw tokens only ever travel in the emailed link; KV stores SHA-256 hashes.
+export type AuthTokenKind = "verify-email" | "reset-password";
+export async function createAuthToken(kv: SaasKV, kind: AuthTokenKind, userId: string, ttlSeconds: number): Promise<string> {
+  const token = randomHex(32);
+  const expiresAt = new Date(Date.now() + ttlSeconds * 1000).toISOString();
+  await kv.put(`authtoken:${kind}:${await sha256Hex(token)}`, JSON.stringify({ userId, expiresAt }), { expirationTtl: ttlSeconds });
+  return token;
+}
+// Single-use: the record is deleted on first presentation, valid or expired.
+export async function consumeAuthToken(kv: SaasKV, kind: AuthTokenKind, token: unknown): Promise<string | null> {
+  if (typeof token !== "string" || !/^[a-f0-9]{64}$/.test(token)) return null;
+  const key = `authtoken:${kind}:${await sha256Hex(token)}`;
+  const raw = await kv.get(key);
+  if (!raw) return null;
+  await kv.delete(key);
+  try {
+    const record = JSON.parse(raw) as { userId: string; expiresAt: string };
+    if (new Date(record.expiresAt).getTime() <= Date.now()) return null;
+    return record.userId || null;
+  } catch { return null; }
+}
+
+export function emailConfigured(env: SaasEnv): boolean {
+  return Boolean(env.RESEND_API_KEY && env.EMAIL_FROM);
+}
+// Sends via Resend when configured. Never throws and never fakes success:
+// returns sent=false when email is not configured or the provider fails.
+export async function sendEmail(env: SaasEnv, to: string, subject: string, text: string): Promise<{ configured: boolean; sent: boolean }> {
+  if (!emailConfigured(env)) return { configured: false, sent: false };
+  try {
+    const response = await fetch("https://api.resend.com/emails", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${env.RESEND_API_KEY}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ from: env.EMAIL_FROM, to: [to], subject, text }),
+    });
+    return { configured: true, sent: response.ok };
+  } catch {
+    return { configured: true, sent: false };
+  }
+}
+export async function issueVerificationEmail(kv: SaasKV, env: SaasEnv, user: UserRecord) {
+  const token = await createAuthToken(kv, "verify-email", user.id, 24 * 60 * 60);
+  const link = `${publicAppUrl(env)}/?verify_token=${token}`;
+  return sendEmail(env, user.email, "Verify your Zaintok email",
+    `Hi ${user.name},\n\nConfirm this email address for your Zaintok account:\n${link}\n\nThis link expires in 24 hours. If you did not create a Zaintok account, ignore this email.`);
+}
+export async function issuePasswordResetEmail(kv: SaasKV, env: SaasEnv, user: UserRecord) {
+  const token = await createAuthToken(kv, "reset-password", user.id, 60 * 60);
+  const link = `${publicAppUrl(env)}/?reset_token=${token}`;
+  return sendEmail(env, user.email, "Reset your Zaintok password",
+    `Hi ${user.name},\n\nReset your Zaintok password:\n${link}\n\nThis link expires in 1 hour and can be used once. If you did not request this, ignore this email — your password stays unchanged.`);
 }
 
 // ---- Usage ----

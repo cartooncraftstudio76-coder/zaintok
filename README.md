@@ -197,8 +197,7 @@ Real customer accounts on top of the existing crawl/repair engine:
   only their SHA-256 hash is stored, in an HttpOnly Secure SameSite=Lax
   cookie (7 days). Mutating requests must be same-origin. Basic fixed-window
   rate limiting (10 login/signup attempts per email per 15 minutes).
-  Email verification and password reset are **not** implemented yet (no email
-  provider configured) and the UI says so.
+  Email verification and password reset arrived in Phase 3 (below).
 - **Websites** (`functions/api/websites.ts`, session required): add/list/
   delete own websites, free-plan limit enforced, duplicates rejected,
   cross-user access returns 404. Ownership verification by
@@ -207,8 +206,8 @@ Real customer accounts on top of the existing crawl/repair engine:
   Only verified websites may use repair actions in the UI; the existing
   admin-key Auto-Repair Workspace and signed WordPress queue are unchanged.
 - **Plans/usage**: Free = 1 website, 10 crawls/month, 50 pages/crawl.
-  Pro/Business limits exist in code as placeholders; payments are not
-  enabled and the UI shows them as coming soon (no fake checkout).
+  Pro/Business billing arrived in Phase 3 (below), env-gated so there is
+  never a fake checkout.
   Signed-in dashboard crawls increment `usage:<userId>:<yyyy-mm>` and are
   blocked at the limit; anonymous API crawls remain allowed in Phase 1,
   while the dashboard UI requires sign-in before a full crawl.
@@ -246,10 +245,59 @@ Real customer accounts on top of the existing crawl/repair engine:
   scores; `GET /api/reports` returns only the caller's own history and the
   Account view lists it. Anonymous API crawls still work and save nothing.
 
-Honest remaining work before charging money: email verification + password
-reset (needs an email provider), Stripe billing for Pro/Business, D1
-migration for users/websites/usage/history (KV is eventually consistent, so
-counters, rate limits and history caps are best-effort), stronger rate
-limiting (Cloudflare WAF/Turnstile) and auth/rate limits on the public
+### SaaS Phase 3 (email verification, password reset, Stripe billing)
+
+All Phase 3 features are **env-gated and honest**: until the admin adds the
+environment variables below in Cloudflare Pages (Settings → Environment
+variables, Production), no email is sent and no checkout exists — the UI
+plainly says email sending / payments are not configured yet, and accounts
+keep working (existing users are never blocked by pending verification).
+
+**Cloudflare environment variables to add:**
+
+| Variable | Value |
+| --- | --- |
+| `RESEND_API_KEY` | Resend API key (resend.com → API Keys) |
+| `EMAIL_FROM` | Verified sender, e.g. `Zaintok <hello@yourdomain.com>` (domain must be verified in Resend) |
+| `STRIPE_SECRET_KEY` | Stripe secret key (`sk_live_…` or `sk_test_…` for testing) |
+| `STRIPE_WEBHOOK_SECRET` | Signing secret (`whsec_…`) of the webhook below |
+| `STRIPE_PRICE_PRO` | Stripe Price ID (`price_…`) for the Pro subscription |
+| `STRIPE_PRICE_BUSINESS` | Stripe Price ID (`price_…`) for the Business subscription |
+
+**Stripe webhook to register** (Stripe Dashboard → Developers → Webhooks →
+Add endpoint): URL `https://zaintok.pages.dev/api/stripe/webhook`, events
+`checkout.session.completed`, `customer.subscription.updated`,
+`customer.subscription.deleted`. Copy its signing secret into
+`STRIPE_WEBHOOK_SECRET`. Create the Pro/Business products with recurring
+prices first and copy their Price IDs. Also enable the Stripe Billing
+customer portal (Settings → Billing → Customer portal) for "Manage billing".
+
+- **Email verification**: signup creates a single-use token (SHA-256 hashed
+  in KV, 24h expiry) and emails `/?verify_token=…` via Resend when
+  configured. The Account view consumes the token on load and marks
+  `emailVerifiedAt`. Signed-in users can resend (rate-limited). Verification
+  never blocks account use.
+- **Password reset**: "Forgot password?" always returns the same generic
+  response (no account enumeration). Reset tokens are hashed, single-use,
+  1h expiry, emailed as `/?reset_token=…`. Resetting sets a new PBKDF2
+  password and bumps the user's `sessionVersion`, invalidating all existing
+  sessions.
+- **Stripe billing** (`functions/api/billing.ts`,
+  `functions/_lib/billing.ts`, REST API via fetch, no SDK): signed-in users
+  start a subscription Checkout session for Pro/Business (success/cancel
+  return to `https://zaintok.pages.dev/?billing=success|cancelled`) and can
+  open the customer portal once they have a Stripe customer. The webhook
+  verifies the Stripe HMAC signature over the raw body (5-minute tolerance)
+  and sets the user's plan in KV on checkout completion, subscription
+  update (by price ID) and downgrades to Free on subscription deletion.
+  `GET /api/billing` exposes only booleans (`configured`, `emailConfigured`)
+  so the Plans UI never shows a fake checkout. Secrets never reach the
+  browser.
+
+Honest remaining work before charging money: add the env vars above and test
+with Stripe test mode + a real Resend domain, D1 migration for
+users/websites/usage/history (KV is eventually consistent, so counters,
+rate limits and history caps are best-effort), stronger rate limiting
+(Cloudflare WAF/Turnstile) and auth/rate limits on the public
 crawl/repaired-html endpoints, monitoring/notifications, and adapters beyond
 WordPress (Shopify/Wix/GitHub deploy).

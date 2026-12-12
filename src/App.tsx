@@ -467,7 +467,12 @@ function GeoAeoView({result,onGoAudit}:{result:any;onGoAudit:()=>void}) {
 }
 
 export default function App() {
-  const [active, setActive] = useState('Overview')
+  const [active, setActive] = useState(() => {
+    try {
+      const params = new URLSearchParams(window.location.search)
+      return params.has('verify_token') || params.has('reset_token') || params.has('billing') ? 'Account' : 'Overview'
+    } catch { return 'Overview' }
+  })
   const [url, setUrl] = useState('')
   const [notice, setNotice] = useState('')
   const [scanning, setScanning] = useState(false)
