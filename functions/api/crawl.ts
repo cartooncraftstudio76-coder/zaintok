@@ -1,5 +1,5 @@
 import { buildRepairPack } from "../_lib/repair-pack";
-import { getSessionUser, recordCrawlUsage, type SaasEnv } from "../_lib/auth";
+import { getSessionUser, recordCrawlUsage, saveCrawlHistory, type SaasEnv, type UserRecord } from "../_lib/auth";
 
 type PagesContext = { request: Request; env?: SaasEnv };
 
@@ -337,9 +337,11 @@ export const onRequestPost = async ({request, env}: PagesContext) => {
   // SaaS usage: signed-in dashboard crawls count against the plan limit.
   // Anonymous API crawls remain allowed in Phase 1 (documented in README);
   // the dashboard UI requires sign-in before starting a crawl.
+  let signedInUser: UserRecord | null = null;
   if (env?.WP_REPAIR_QUEUE && request.headers.get("Cookie")?.includes("zaintok_session=")) {
     const user = await getSessionUser(request, env);
     if (user) {
+      signedInUser = user;
       const limitError = await recordCrawlUsage(env.WP_REPAIR_QUEUE, user);
       if (limitError) return Response.json({error: limitError},{status:429});
     }
@@ -670,7 +672,20 @@ export const onRequestPost = async ({request, env}: PagesContext) => {
       totalChecks:allChecks.length,
       seoScore:siteScores.seo,geoScore:siteScores.geo,aeoScore:siteScores.aeo
     };
-    return Response.json({url:origin,scannedAt:new Date().toISOString(),limit,summary,pages,brokenLinks,linkAnalysis,indexability,geoAeo,hasMore:queue.length>0,note:"Crawls same-origin HTML links only. Maximum 50 pages per run. This is a technical audit, not a ranking prediction."},{headers:{"Cache-Control":"no-store"}});
+    const scannedAt = new Date().toISOString();
+    // Reports lite: save a summary for signed-in users (best-effort, never
+    // breaks the crawl). Anonymous crawls save nothing.
+    if (signedInUser && env?.WP_REPAIR_QUEUE) {
+      try {
+        await saveCrawlHistory(env.WP_REPAIR_QUEUE, signedInUser.id, {
+          url: origin, scannedAt, pagesCrawled: summary.pagesCrawled,
+          warnings: summary.warnings, errors: summary.errors,
+          seoScore: summary.seoScore ?? null, geoScore: summary.geoScore ?? null,
+          aeoScore: summary.aeoScore ?? null,
+        });
+      } catch { /* history is best-effort */ }
+    }
+    return Response.json({url:origin,scannedAt,limit,summary,pages,brokenLinks,linkAnalysis,indexability,geoAeo,hasMore:queue.length>0,note:"Crawls same-origin HTML links only. Maximum 50 pages per run. This is a technical audit, not a ranking prediction."},{headers:{"Cache-Control":"no-store"}});
   } catch(e) {
     return Response.json({error:e instanceof Error?e.message:"Crawler failed."},{status:400});
   }

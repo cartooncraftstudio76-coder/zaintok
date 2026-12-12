@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { CheckCircle2, Globe2, LockKeyhole, ShieldCheck, Sparkles, Trash2 } from 'lucide-react'
+import CustomerRepair from './CustomerRepair'
 
 async function api(path: string, body?: unknown) {
   const response = await fetch(path, body === undefined ? undefined : {
@@ -21,6 +22,7 @@ export default function AccountView({ user, usage, onAuthChange }: {
   const [busy, setBusy] = useState('')
   const [websites, setWebsites] = useState<any[]>([])
   const [siteUrl, setSiteUrl] = useState('')
+  const [reports, setReports] = useState<any[]>([])
 
   async function loadWebsites() {
     try {
@@ -36,6 +38,10 @@ export default function AccountView({ user, usage, onAuthChange }: {
     } catch { /* keep current list */ }
   }
   useEffect(() => { if (user) loadWebsites() }, [user?.id])
+  useEffect(() => {
+    if (!user) { setReports([]); return }
+    api('/api/reports').then((d) => setReports(d.reports || [])).catch(() => setReports([]))
+  }, [user?.id])
 
   async function submitAuth() {
     setBusy('auth'); setNotice('')
@@ -142,10 +148,23 @@ export default function AccountView({ user, usage, onAuthChange }: {
         </article>)}
         {!websites.length && <p style={{ fontSize: 12, color: '#929bb1' }}>No websites yet. Add your first website above.</p>}
       </section>
+
+      <CustomerRepair websites={websites} />
+
+      <section className="panel" style={{ marginTop: 14, padding: 18 }}>
+        <div className="panel-heading"><div><h3>Crawl history</h3><p>Your latest 20 signed-in crawls with SEO / GEO / AEO scores.</p></div>
+          <span className="workflow-badge">{reports.length} REPORT(S)</span></div>
+        {reports.map((r) => <article key={r.id} style={{ borderTop: '1px solid #edf0f7', padding: '10px 0', fontSize: 12, color: '#65738d' }}>
+          <b style={{ color: '#1c2440' }}>{r.url}</b> · {new Date(r.scannedAt).toLocaleString()}<br />
+          {r.pagesCrawled} pages · {r.warnings} warnings · {r.errors} errors ·
+          SEO {r.seoScore ?? '—'} · GEO {r.geoScore ?? '—'} · AEO {r.aeoScore ?? '—'}
+        </article>)}
+        {!reports.length && <p style={{ fontSize: 12, color: '#929bb1' }}>No crawls saved yet. Run a full website crawl while signed in and it will appear here.</p>}
+      </section>
     </>}
 
     <section className="panel" style={{ marginTop: 14, padding: 18 }}>
-      <div className="panel-heading"><div><h3>Plans</h3><p>Payments are not enabled yet — no checkout, no card required.</p></div><span className="workflow-badge"><ShieldCheck size={12}/> PHASE 1</span></div>
+      <div className="panel-heading"><div><h3>Plans</h3><p>Payments are not enabled yet — no checkout, no card required.</p></div><span className="workflow-badge"><ShieldCheck size={12}/> PHASE 2</span></div>
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(200px,1fr))', gap: 12, marginTop: 14 }}>
         {[['Free', '1 website · 10 crawls/month · 50 pages per crawl', user?.plan === 'free' ? 'YOUR PLAN' : 'AVAILABLE'],
           ['Pro', '5 websites · 100 crawls/month', 'COMING SOON'],

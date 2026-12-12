@@ -218,7 +218,38 @@ Real customer accounts on top of the existing crawl/repair engine:
   KV is eventually consistent, so rate limits/usage counters are
   best-effort brakes, not billing-grade guarantees.
 
-Next SaaS steps: email verification + password reset (needs an email
-provider), Stripe billing for Pro/Business, D1 migration for users/websites/
-usage before charging money, stronger rate limiting (Cloudflare WAF/Turnstile),
-per-user repair history tied to verified websites, monitoring/reports.
+### SaaS Phase 2 (customer repair without admin key + crawl history)
+
+- **Customer repair API** (`functions/api/my-repairs.ts`): session required,
+  no admin key. The customer selects their own website by `website_id`; the
+  server loads `website:<userId>:<id>` so another user's website is 404 (no
+  existence leak) and an own-but-unverified website is 403. Client-supplied
+  `site_url` is ignored — the verified record's origin decides. Actions:
+  `connection` (register/get canonical handshake endpoint + per-site secret +
+  secret version), `rotate-secret`, `status`, `create-preview`,
+  `create-rollback-preview`, `job`, `approval-token`, `approve`, `history`.
+  All actions share one implementation (`functions/_lib/repair-actions.ts`)
+  with the admin-key endpoint, so preview-before-apply, single-use 30-minute
+  approval tokens, backup/verify and rollback-preview behaviour are identical.
+  Secret reveal/rotation is rate-limited per user. Target URLs must be HTTPS
+  on the verified site host.
+- **Customer repair workspace** (Account view, `src/CustomerRepair.tsx`):
+  verified-website selector, plugin connection panel (show/copy endpoint and
+  secret with warning, rotate with confirmation), target + proposed
+  title/description with length counters, Prepare preview → Check result →
+  review current vs proposed → Approve, repair history with before/after,
+  backup ID, verified marker and Prepare rollback preview. The admin-key
+  Auto-Repair Workspace is unchanged.
+- **Crawl history / reports lite**: signed-in crawls save a summary
+  (`crawl-history:<userId>:…`, latest 20, best-effort so history can never
+  break a crawl) with site, date, pages, warnings/errors and SEO/GEO/AEO
+  scores; `GET /api/reports` returns only the caller's own history and the
+  Account view lists it. Anonymous API crawls still work and save nothing.
+
+Honest remaining work before charging money: email verification + password
+reset (needs an email provider), Stripe billing for Pro/Business, D1
+migration for users/websites/usage/history (KV is eventually consistent, so
+counters, rate limits and history caps are best-effort), stronger rate
+limiting (Cloudflare WAF/Turnstile) and auth/rate limits on the public
+crawl/repaired-html endpoints, monitoring/notifications, and adapters beyond
+WordPress (Shopify/Wix/GitHub deploy).

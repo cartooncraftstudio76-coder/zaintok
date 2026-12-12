@@ -180,3 +180,30 @@ export function publicWebsite(site: WebsiteRecord) {
     verificationFilePath: "/.well-known/zaintok-verification.txt",
   };
 }
+
+// ---- Crawl history / reports lite ----
+export interface CrawlHistoryEntry {
+  id: string; url: string; scannedAt: string; pagesCrawled: number;
+  warnings: number; errors: number; seoScore: number | null;
+  geoScore: number | null; aeoScore: number | null;
+}
+const CRAWL_HISTORY_CAP = 20;
+export async function listCrawlHistory(kv: SaasKV, userId: string): Promise<CrawlHistoryEntry[]> {
+  const { keys } = await kv.list({ prefix: `crawl-history:${userId}:` });
+  const entries: CrawlHistoryEntry[] = [];
+  for (const key of keys) {
+    const raw = await kv.get(key.name);
+    if (!raw) continue;
+    try { entries.push(JSON.parse(raw) as CrawlHistoryEntry); } catch { /* skip corrupt */ }
+  }
+  return entries.sort((a, b) => b.scannedAt.localeCompare(a.scannedAt));
+}
+// Best-effort: history must never break a crawl. Keeps latest 20 per user.
+export async function saveCrawlHistory(kv: SaasKV, userId: string, entry: Omit<CrawlHistoryEntry, "id">): Promise<void> {
+  const id = `${Date.parse(entry.scannedAt) || Date.now()}-${randomHex(6)}`;
+  await kv.put(`crawl-history:${userId}:${id}`, JSON.stringify({ ...entry, id }));
+  const all = await listCrawlHistory(kv, userId);
+  for (const old of all.slice(CRAWL_HISTORY_CAP)) {
+    await kv.delete(`crawl-history:${userId}:${old.id}`);
+  }
+}
